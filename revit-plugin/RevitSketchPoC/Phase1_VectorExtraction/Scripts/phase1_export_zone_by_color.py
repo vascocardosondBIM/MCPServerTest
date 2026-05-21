@@ -20,6 +20,7 @@ DEFAULT_DPI = 300
 DEFAULT_TOLERANCE = 32
 MAX_COLOR_GROUPS = 48
 WHITE_THRESHOLD = 248
+MIN_MASK_PIXELS = 16
 
 
 def r(v):
@@ -55,6 +56,11 @@ def rgb_dist_sq(r1, g1, b1, r2, g2, b2):
 
 def is_near_white(r, g, b, threshold=WHITE_THRESHOLD):
     return r >= threshold and g >= threshold and b >= threshold
+
+
+def is_hex_near_white(hex_key, threshold=WHITE_THRESHOLD):
+    r0, g0, b0 = hex_to_rgb(hex_key)
+    return is_near_white(r0, g0, b0, threshold)
 
 
 def derotated_to_raw(x, y, rotation, width, height):
@@ -94,7 +100,7 @@ def render_zone_pixmap(page, clip_rect, dpi):
     clip = clip_rect & page.rect
     if clip.is_empty:
         clip = page.rect
-    return page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
+    return page.get_pixmap(dpi=dpi, clip=clip, alpha=False), clip
 
 
 def collect_colors_from_pixmap(pix, tolerance, max_colors=MAX_COLOR_GROUPS):
@@ -171,7 +177,7 @@ def merge_color_keys(hex_keys, tolerance):
     return groups
 
 
-def save_color_mask_png(source_pix, target_rgb, tolerance, dest_path, bg=(255, 255, 255)):
+def build_color_mask(source_pix, target_rgb, tolerance, bg=(255, 255, 255)):
     tr, tg, tb = target_rgb
     tol_sq = tolerance * tolerance
     w, h, n = source_pix.width, source_pix.height, source_pix.n
@@ -182,6 +188,7 @@ def save_color_mask_png(source_pix, target_rgb, tolerance, dest_path, bg=(255, 2
     out = bytearray(w * h * 3)
     br, bgc, bb = bg
 
+    matched = 0
     for y in range(h):
         row_off = y * w
         for x in range(w):
@@ -192,15 +199,100 @@ def save_color_mask_png(source_pix, target_rgb, tolerance, dest_path, bg=(255, 2
                 out[o] = r
                 out[o + 1] = g
                 out[o + 2] = b
+                matched += 1
             else:
                 out[o] = br
                 out[o + 1] = bgc
                 out[o + 2] = bb
 
-    mask_pix = fitz.Pixmap(fitz.Colorspace(fitz.CS_RGB), w, h, out, False)
+    return out, matched
+
+
+def save_color_mask_png(source_pix, mask_bytes, dest_path):
+    w, h = source_pix.width, source_pix.height
+    mask_pix = fitz.Pixmap(fitz.Colorspace(fitz.CS_RGB), w, h, mask_bytes, False)
     os.makedirs(os.path.dirname(dest_path) or '.', exist_ok=True)
     mask_pix.save(dest_path)
     mask_pix = None
+
+
+def try_entity_bbox(entity):
+    if not isinstance(entity, dict):
+        return None
+    bb = entity.get('bbox')
+    if isinstance(bb, dict):
+        return (
+            float(bb.get('x_min', 0.0)),
+            float(bb.get('y_min', 0.0)),
+            float(bb.get('x_max', 0.0)),
+            float(bb.get('y_max', 0.0)),
+        )
+    bb_pt = entity.get('bbox_pt')
+    if isinstance(bb_pt, (list, tuple)) and len(bb_pt) >= 4:
+        return (
+            float(bb_pt[0]),
+            float(bb_pt[1]),
+            float(bb_pt[2]),
+            float(bb_pt[3]),
+        )
+    point = entity.get('point')
+    if isinstance(point, (list, tuple)) and len(point) >= 2:
+        x0 = float(point[0])
+        y0 = float(point[1])
+        return (x0, y0, x0, y0)
+    return None
+
+
+def clamp(v, lo, hi):
+    return lo if v < lo else hi if v > hi else v
+
+
+def count_color_pixels_in_bbox(
+        source_pix,
+        clip_rect,
+        bbox_raw,
+        target_rgb,
+        tolerance,
+        min_hits=1):
+    x0, y0, x1, y1 = bbox_raw
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    rect = fitz.Rect(x0, y0, x1, y1) & clip_rect
+    if rect.is_empty:
+        return 0
+
+    w, h, n = source_pix.width, source_pix.height, source_pix.n
+    if n < 3:
+        return 0
+
+    sx = float(w) / max(clip_rect.width, 1e-9)
+    sy = float(h) / max(clip_rect.height, 1e-9)
+    px0 = clamp(int((rect.x0 - clip_rect.x0) * sx), 0, max(0, w - 1))
+    py0 = clamp(int((rect.y0 - clip_rect.y0) * sy), 0, max(0, h - 1))
+    px1 = clamp(int((rect.x1 - clip_rect.x0) * sx) + 1, 0, w)
+    py1 = clamp(int((rect.y1 - clip_rect.y0) * sy) + 1, 0, h)
+    if px1 <= px0 or py1 <= py0:
+        return 0
+
+    area = (px1 - px0) * (py1 - py0)
+    step = 1 if area <= 20000 else 2 if area <= 120000 else 3
+    tr, tg, tb = target_rgb
+    tol_sq = tolerance * tolerance
+    src = source_pix.samples
+    hit = 0
+
+    for py in range(py0, py1, step):
+        row = py * w
+        for px in range(px0, px1, step):
+            i = (row + px) * n
+            r, g, b = src[i], src[i + 1], src[i + 2]
+            if rgb_dist_sq(r, g, b, tr, tg, tb) <= tol_sq:
+                hit += 1
+                if hit >= min_hits:
+                    return hit
+    return hit
 
 
 def color_matches_hex_key(stroke_key, fill_key, hex_key, tolerance):
@@ -269,6 +361,69 @@ def filter_json_entities_by_color(geometry_dir, hex_key, member_keys, tolerance,
     return count
 
 
+def filter_text_entities_by_color(
+        text_dir,
+        source_pix,
+        clip_rect,
+        target_rgb,
+        tolerance,
+        out_dir):
+    if not os.path.isdir(text_dir):
+        return 0
+
+    count = 0
+    for root, _, files in os.walk(text_dir):
+        for fn in files:
+            if not fn.endswith('.json'):
+                continue
+            src = os.path.join(root, fn)
+            rel = os.path.relpath(src, text_dir)
+            try:
+                with open(src, 'r', encoding='utf-8') as f:
+                    doc = json.load(f)
+            except Exception:
+                continue
+
+            key_name = None
+            arr = None
+            if isinstance(doc.get('entities'), list):
+                key_name, arr = 'entities', doc['entities']
+            else:
+                for k, v in doc.items():
+                    if isinstance(v, list) and k not in ('bbox_norm', 'bbox_pt'):
+                        key_name, arr = k, v
+                        break
+            if not arr:
+                continue
+
+            filtered = []
+            for ent in arr:
+                bbox = try_entity_bbox(ent)
+                if bbox is None:
+                    continue
+                if count_color_pixels_in_bbox(
+                        source_pix,
+                        clip_rect,
+                        bbox,
+                        target_rgb,
+                        tolerance,
+                        min_hits=1) > 0:
+                    filtered.append(ent)
+
+            if not filtered:
+                continue
+
+            doc[key_name] = filtered
+            doc['color_filter_method'] = 'bbox_pixel_probe'
+            doc['color_filter_tolerance'] = tolerance
+            dest = os.path.join(out_dir, 'text', rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, 'w', encoding='utf-8') as f:
+                json.dump(doc, f, ensure_ascii=False, indent=2)
+            count += len(filtered)
+    return count
+
+
 def main():
     if len(sys.argv) < 11:
         print(
@@ -297,7 +452,7 @@ def main():
     page = doc.load_page(page_num - 1)
     zone_raw = derotated_bbox_to_raw_rect(bbox, rotation, width_pt, height_pt)
 
-    zone_pix = render_zone_pixmap(page, zone_raw, dpi)
+    zone_pix, zone_clip = render_zone_pixmap(page, zone_raw, dpi)
     zone_full_path = os.path.join(out_dir, 'zone_full_render.png')
     zone_pix.save(zone_full_path)
 
@@ -310,6 +465,8 @@ def main():
             pass
         if bb is None or bb.is_empty or bb.intersects(zone_raw):
             for k in color_keys_for_drawing(d):
+                if is_hex_near_white(k):
+                    continue
                 drawing_keys.add(k)
 
     pixmap_keys = collect_colors_from_pixmap(zone_pix, tolerance)
@@ -330,24 +487,50 @@ def main():
         'tolerance_rgb': tolerance,
         'zone_full_render': 'zone_full_render.png',
         'colors': [],
+        'skipped_colors': [],
     }
 
     region_geom = os.path.join(os.path.dirname(out_dir), 'geometry')
+    region_text = os.path.join(os.path.dirname(out_dir), 'text')
 
     for group in color_groups:
         hex_key = group['rep']
         members = group['members']
+        if is_hex_near_white(hex_key):
+            manifest['skipped_colors'].append({
+                'hex': '#' + hex_key,
+                'member_keys': ['#' + m for m in members],
+                'reason': 'near_white',
+            })
+            continue
+
         tr, tg, tb = hex_to_rgb(hex_key)
+        mask_bytes, mask_pixels = build_color_mask(zone_pix, (tr, tg, tb), tolerance)
         color_dir = os.path.join(out_dir, hex_key)
-        os.makedirs(color_dir, exist_ok=True)
-        png_path = os.path.join(color_dir, 'page.png')
-        save_color_mask_png(zone_pix, (tr, tg, tb), tolerance, png_path)
-        json_count = filter_json_entities_by_color(
+        geometry_count = filter_json_entities_by_color(
             region_geom, hex_key, members, tolerance, color_dir)
+        text_count = filter_text_entities_by_color(
+            region_text, zone_pix, zone_clip, (tr, tg, tb), tolerance, color_dir)
+        total_entities = geometry_count + text_count
+        if total_entities <= 0:
+            reason = 'insufficient_mask_pixels' if mask_pixels < MIN_MASK_PIXELS else 'no_geometry_or_text_entities'
+            manifest['skipped_colors'].append({
+                'hex': '#' + hex_key,
+                'member_keys': ['#' + m for m in members],
+                'reason': reason,
+                'mask_pixels': mask_pixels,
+            })
+            continue
+
+        png_path = os.path.join(color_dir, 'page.png')
+        save_color_mask_png(zone_pix, mask_bytes, png_path)
         manifest['colors'].append({
             'hex': '#' + hex_key,
             'member_keys': ['#' + m for m in members],
-            'json_entities': json_count,
+            'json_entities': geometry_count,
+            'text_entities': text_count,
+            'total_entities': total_entities,
+            'mask_pixels': mask_pixels,
             'png': os.path.join(hex_key, 'page.png').replace('\\', '/'),
             'method': 'pixel_mask',
         })
