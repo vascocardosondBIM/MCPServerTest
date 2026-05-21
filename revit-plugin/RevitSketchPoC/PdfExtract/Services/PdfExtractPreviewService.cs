@@ -1,0 +1,107 @@
+using Newtonsoft.Json.Linq;
+using RevitSketchPoC.PdfExtract.Configuration;
+using RevitSketchPoC.PdfExtract.Contracts;
+using RevitSketchPoC.PdfExtract.Services.Pdf;
+using RevitSketchPoC.Phase1_VectorExtraction.Utils;
+using System;
+using System.Globalization;
+using System.IO;
+
+namespace RevitSketchPoC.PdfExtract.Services
+{
+    public static class PdfExtractPreviewService
+    {
+        private const int TimeoutMs = 5 * 60 * 1000;
+
+        public static PdfExtractPreviewResult GeneratePreview(PdfExtractPreviewRequest request)
+        {
+            if (request == null)
+            {
+                throw new ArgumentNullException(nameof(request));
+            }
+
+            if (string.IsNullOrWhiteSpace(request.PdfPath) || !File.Exists(request.PdfPath))
+            {
+                throw new FileNotFoundException("PDF não encontrado.", request.PdfPath);
+            }
+
+            if (request.PdfPageNumber < 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(request.PdfPageNumber));
+            }
+
+            var dpi = request.PreviewDpi > 0
+                ? request.PreviewDpi
+                : PdfExtractRasterPresets.PreviewDpi;
+
+            var pdfName = Path.GetFileNameWithoutExtension(request.PdfPath) ?? "document";
+            foreach (var c in Path.GetInvalidFileNameChars())
+            {
+                pdfName = pdfName.Replace(c, '_');
+            }
+
+            var stamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            var outputRoot = Path.Combine(
+                Path.GetTempPath(),
+                "RevitSketchPoC",
+                "pdf_extract",
+                pdfName + "_page" + request.PdfPageNumber + "_" + stamp);
+            Directory.CreateDirectory(outputRoot);
+
+            var workDir = Path.Combine(Path.GetTempPath(), "RevitSketchPoC", "pdf_extract", "scripts");
+            var scriptPath = PdfPreviewScriptProvider.EnsureScriptOnDisk(workDir);
+            var inv = CultureInfo.InvariantCulture;
+
+            var args =
+                "\"" + scriptPath + "\" " +
+                "\"" + request.PdfPath + "\" " +
+                "\"" + outputRoot + "\" " +
+                request.PdfPageNumber.ToString(inv) + " " +
+                dpi.ToString(inv);
+
+            PythonProcessRunner.RunReturningStdout(args, TimeoutMs, "Falha ao gerar preview do PDF (PyMuPDF).");
+
+            var previewPath = Path.Combine(outputRoot, PdfExtractArtifactLayout.PreviewPagePng);
+            var sessionPath = Path.Combine(outputRoot, PdfExtractArtifactLayout.SessionFileName);
+
+            if (!File.Exists(previewPath))
+            {
+                throw new FileNotFoundException("Preview PNG não foi criado.", previewPath);
+            }
+
+            if (!File.Exists(sessionPath))
+            {
+                throw new FileNotFoundException("session.json não foi criado.", sessionPath);
+            }
+
+            return new PdfExtractPreviewResult
+            {
+                OutputRoot = outputRoot,
+                SessionJsonPath = sessionPath,
+                PreviewPngPath = previewPath
+            };
+        }
+
+        public static string GetPreviewPngPath(string outputRoot)
+        {
+            var path = Path.Combine(outputRoot, PdfExtractArtifactLayout.PreviewPagePng);
+            if (!File.Exists(path))
+            {
+                throw new FileNotFoundException("Preview PNG não encontrado. Gera o preview primeiro.", path);
+            }
+
+            return path;
+        }
+
+        public static JObject ReadSession(string outputRoot)
+        {
+            var path = Path.Combine(outputRoot, PdfExtractArtifactLayout.SessionFileName);
+            if (!File.Exists(path))
+            {
+                throw new FileNotFoundException("session.json em falta.", path);
+            }
+
+            return JObject.Parse(File.ReadAllText(path));
+        }
+    }
+}

@@ -8,6 +8,7 @@ using RevitSketchPoC.RevitOperations.SketchBuild;
 using RevitSketchPoC.Sketch.Commands;
 using RevitSketchPoC.Sketch.Services;
 using RevitSketchPoC.Phase1_VectorExtraction.Commands;
+using RevitSketchPoC.PdfExtract.Commands;
 using System;
 using System.Globalization;
 using System.IO;
@@ -96,13 +97,20 @@ namespace RevitSketchPoC.App
 
             var phase1ButtonData = new PushButtonData(
                 "Phase1VectorExtractionButton",
-                "Fase 1\nPDF Extract",
+                "Fase 1\n(testes)",
                 assemblyPath,
                 typeof(Phase1VectorExtractionExternalCommand).FullName);
+
+            var pdfExtractButtonData = new PushButtonData(
+                "PdfExtractButton",
+                "PDF\nExtract",
+                assemblyPath,
+                typeof(PdfExtractExternalCommand).FullName);
 
             var sketchButton = panel.AddItem(pushButtonData) as PushButton;
             var chatButton = panel.AddItem(chatButtonData) as PushButton;
             var phase1Button = panel.AddItem(phase1ButtonData) as PushButton;
+            var pdfExtractButton = panel.AddItem(pdfExtractButtonData) as PushButton;
 
             if (sketchButton != null)
             {
@@ -120,6 +128,12 @@ namespace RevitSketchPoC.App
             {
                 phase1Button.LargeImage = CreateMonogramIcon("P1", Colors.IndianRed, 32);
                 phase1Button.Image = CreateMonogramIcon("P1", Colors.IndianRed, 16);
+            }
+
+            if (pdfExtractButton != null)
+            {
+                pdfExtractButton.LargeImage = CreateMonogramIcon("PDF", Colors.DarkSlateBlue, 32);
+                pdfExtractButton.Image = CreateMonogramIcon("PDF", Colors.DarkSlateBlue, 16);
             }
         }
 
