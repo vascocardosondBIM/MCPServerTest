@@ -7,6 +7,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -468,26 +469,35 @@ namespace RevitSketchPoC.Phase1_VectorExtraction.Views
                 return;
             }
 
-            try
+            var rowId = row.Id;
+            var rowLabel = row.Label;
+            var bbox = row.BboxNorm?.ToArray() ?? new[] { 0.0, 0.0, 1.0, 1.0 };
+            SetStatus("A exportar PNG por cor (PyMuPDF) para «" + rowLabel + "»…");
+            _ = Task.Run(() =>
             {
-                SetStatus("A exportar PNG por cor (PyMuPDF) para «" + row.Label + "»…");
-                var bboxPt = BboxNormToPt(row.BboxNorm);
-                var result = PageRegionColorExportService.ExportRegion(_outputRoot, row.Id, bboxPt);
-                ColorLayersWereExported = true;
-                RegionsWereExported = true;
-                SetStatus(
-                    "Por cor: " + result.ColorHexKeys.Count + " cores em " + result.ByColorRoot);
-                TryShowFullPageSummary();
-                MessageBox.Show(
-                    "Exportadas " + result.ColorHexKeys.Count + " cores.\n" + result.ByColorRoot,
-                    "Exportar por cor",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
-            }
-            catch (Exception ex)
-            {
-                SetStatus("Falha exportação por cor: " + ex.Message);
-            }
+                try
+                {
+                    EnsureRegionSlicesForColor();
+                    var bboxPt = BboxNormToPt(bbox);
+                    var result = PageRegionColorExportService.ExportRegion(_outputRoot, rowId, bboxPt);
+                    Dispatcher.Invoke(() =>
+                    {
+                        ColorLayersWereExported = true;
+                        RegionsWereExported = true;
+                        SetStatus("Por cor: " + result.ColorHexKeys.Count + " cores em " + result.ByColorRoot);
+                        TryShowFullPageSummary();
+                        MessageBox.Show(
+                            "Exportadas " + result.ColorHexKeys.Count + " cores.\n" + result.ByColorRoot,
+                            "Exportar por cor",
+                            MessageBoxButton.OK,
+                            MessageBoxImage.Information);
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.Invoke(() => SetStatus("Falha exportação por cor: " + ex.Message));
+                }
+            });
         }
 
         private void OnExportAllByColor()
@@ -498,26 +508,70 @@ namespace RevitSketchPoC.Phase1_VectorExtraction.Views
                 return;
             }
 
-            try
-            {
-                var totalColors = 0;
-                foreach (var row in _regions.ToList())
-                {
-                    SetStatus("Por cor: «" + row.Label + "»…");
-                    var bboxPt = BboxNormToPt(row.BboxNorm);
-                    var result = PageRegionColorExportService.ExportRegion(_outputRoot, row.Id, bboxPt);
-                    totalColors += result.ColorHexKeys.Count;
-                }
+            var regionCopies = _regions
+                .Select(r => new { r.Id, r.Label, BboxNorm = r.BboxNorm?.ToArray() ?? new[] { 0.0, 0.0, 1.0, 1.0 } })
+                .ToList();
 
-                ColorLayersWereExported = true;
-                RegionsWereExported = true;
-                SetStatus("Por cor concluído: " + totalColors + " pastas de cor no total.");
-                TryShowFullPageSummary();
-            }
-            catch (Exception ex)
+            SetStatus("Por cor: a iniciar exportação de " + regionCopies.Count + " zona(s)...");
+            _ = Task.Run(() =>
             {
-                SetStatus("Falha exportação por cor: " + ex.Message);
+                try
+                {
+                    EnsureRegionSlicesForColor();
+                    var totalColors = 0;
+                    foreach (var row in regionCopies)
+                    {
+                        Dispatcher.Invoke(() => SetStatus("Por cor: «" + row.Label + "»…"));
+                        var bboxPt = BboxNormToPt(row.BboxNorm);
+                        var result = PageRegionColorExportService.ExportRegion(_outputRoot, row.Id, bboxPt);
+                        totalColors += result.ColorHexKeys.Count;
+                    }
+
+                    Dispatcher.Invoke(() =>
+                    {
+                        ColorLayersWereExported = true;
+                        RegionsWereExported = true;
+                        SetStatus("Por cor concluído: " + totalColors + " pastas de cor no total.");
+                        TryShowFullPageSummary();
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.Invoke(() => SetStatus("Falha exportação por cor: " + ex.Message));
+                }
+            });
+        }
+
+        private void EnsureRegionSlicesForColor()
+        {
+            var needsExport = _regions.Any(r =>
+            {
+                var regionDir = System.IO.Path.Combine(
+                    _outputRoot,
+                    Configuration.Phase1ArtifactLayout.RegionsRootDir,
+                    r.Id);
+                var geomDir = System.IO.Path.Combine(regionDir, "geometry");
+                var textDir = System.IO.Path.Combine(regionDir, "text");
+                return !Directory.Exists(geomDir) || !Directory.Exists(textDir);
+            });
+
+            if (!needsExport)
+            {
+                return;
             }
+
+            SetStatus("A preparar slices da(s) zona(s) para exportação por cor…");
+            var request = new PageRegionsExportRequest
+            {
+                OutputRoot = _outputRoot,
+                Regions = _regions.Select(r => new PageRegionDefinition
+                {
+                    Id = r.Id,
+                    Label = r.Label,
+                    BboxNorm = r.BboxNorm
+                }).ToList()
+            };
+            PageRegionExportService.Export(request);
         }
 
         private double[] BboxNormToPt(double[] norm)
