@@ -22,7 +22,7 @@ namespace RevitSketchPoC.Phase1_VectorExtraction.Services.Regions
 
     public static class PageRegionColorExportService
     {
-        private const int TimeoutMs = 10 * 60 * 1000;
+        private const int TimeoutMs = 120 * 60 * 1000;
         private const int DefaultDpi = 300;
         private const int DefaultColorTolerance = 32;
 
@@ -126,6 +126,17 @@ namespace RevitSketchPoC.Phase1_VectorExtraction.Services.Regions
                     }
                 }
             }
+            else
+            {
+                foreach (var dir in Directory.GetDirectories(byColorDir))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (IsHexColorFolder(name))
+                    {
+                        colorKeys.Add(name);
+                    }
+                }
+            }
 
             return new PageRegionColorExportResult
             {
@@ -174,6 +185,28 @@ namespace RevitSketchPoC.Phase1_VectorExtraction.Services.Regions
             }
 
             return 1;
+        }
+
+        private static bool IsHexColorFolder(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length != 6)
+            {
+                return false;
+            }
+
+            foreach (var c in value)
+            {
+                var isHex =
+                    (c >= '0' && c <= '9') ||
+                    (c >= 'a' && c <= 'f') ||
+                    (c >= 'A' && c <= 'F');
+                if (!isHex)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 }
