@@ -4,5 +4,6 @@ namespace RevitSketchPoC.PdfExtract.Configuration
     public static class PdfExtractRasterPresets
     {
         public const int PreviewDpi = 96;
+        public const int ColorExportDpi = 300;
     }
 }

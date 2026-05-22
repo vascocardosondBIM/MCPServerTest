@@ -86,16 +86,29 @@ Também registamos `text_blocks` e `text_spans` como sinais, sem alterar o tier.
 
 ## Eixo 3 — Cores (prioridade 3)
 
-Métrica: **`distinct_combined`** (união stroke + fill na geometria com estilo).
+Schema `pdf_extract.planta_counts.v3` combina **vector** + **pixels** (`zones/planta/preview.png`).
 
-| Tier | ID | Cores distintas | Notas |
-|------|-----|-----------------|-------|
-| Monocromático | **C0** | ≤ 2 | Ou uma cor ≥ 80% das entidades com estilo |
-| Poucas | **C1** | 3 – 5 | |
-| Média | **C2** | 6 – 12 | Típico CAD colorido |
-| Alta | **C3** | &gt; 12 | Possível legenda multicor / ruído |
+### Paleta trabalhável (`color_assessment.workable_for_plan_type`)
 
-Limiares em `PdfTierThresholds.cs` (ajustáveis).
+Usada para **Tipo 3/4** (não só `% de traços pretos`):
+
+| Fonte | Critério |
+|-------|----------|
+| **Vector** | ≥ 3 cores **significativas**: ≥ 8 entidades com estilo, excluindo neutras (preto/branco/cinzento) |
+| **Preview** | ≥ 3 cores **significativas** na amostra de pixels: área ≥ 0,8% **ou** ≥ 40 amostras; ignora fundo branco e traço preto |
+
+`workable_for_plan_type = workable_by_vector OR workable_by_pixels`
+
+### Tier C0–C3
+
+| Tier | ID | Critério |
+|------|-----|----------|
+| Monocromático | **C0** | Paleta **não** trabalhável (vector e preview) |
+| Poucas | **C1** | Trabalhável; amplitude ≤ 5 cores (vector/significativas/preview) |
+| Média | **C2** | Trabalhável; 6 – 12 |
+| Alta | **C3** | Trabalhável; &gt; 12 |
+
+Limiares em `PdfTierThresholds.cs` (`MinEntitiesPerSignificantColor`, `MinSignificantColorsForWorkablePalette`, `MinPixelAreaRatioSignificant`, …).
 
 ---
 
@@ -134,3 +147,17 @@ Planeado: por `Tipo 1`–`Tipo 7`, exportar **apenas** os dados relevantes, por 
 ## Limiares configuráveis
 
 Ver `PdfExtract/Configuration/PdfTierThresholds.cs`.
+
+---
+
+## Topologia informativa (não afecta Tipo 1–7)
+
+Em `planta_element_counts.json` (`schema`: `pdf_extract.planta_counts.v2`), bloco `topology`:
+
+| Campo | Significado |
+|-------|-------------|
+| `intersections` | Cruzamentos segmento-segmento entre linhas na planta |
+| `adjacent_entities` | Entidades com vizinhos (interseção ou extremos próximos ≤ 0,35 pt) |
+| `contained_in` | Entidades contidas noutras (bbox ou linha dentro de área maior) |
+
+Cada um inclui `count` e `exists`. Serve para decidir se vale a pena investir em estudo topológico futuro — **não** altera o Tipo 1–7.

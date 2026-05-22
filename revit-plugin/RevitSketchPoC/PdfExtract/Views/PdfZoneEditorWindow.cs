@@ -4,6 +4,7 @@ using RevitSketchPoC.PdfExtract.Contracts;
 using RevitSketchPoC.PdfExtract.Services;
 using System;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Windows;
@@ -467,6 +468,7 @@ namespace RevitSketchPoC.PdfExtract.Views
 
             try
             {
+                var zoneSw = Stopwatch.StartNew();
                 var result = PdfZoneRasterExportService.Export(new PdfZonesExportRequest
                 {
                     OutputRoot = _outputRoot,
@@ -483,18 +485,35 @@ namespace RevitSketchPoC.PdfExtract.Views
                         BboxNorm = _descricao.BboxNorm
                     }
                 });
+                zoneSw.Stop();
 
                 ZonesWereExported = true;
                 SetStatus("Zonas exportadas. A contar elementos na planta…");
 
                 var countsDoc = PdfPlantaCountService.Run(_outputRoot);
-                SetStatus("Exportação + contagens planta concluídas.");
+                countsDoc.Timing.HostSteps.Insert(0, new PdfPlantaTimingStep
+                {
+                    Id = "export_zones_png",
+                    Label = "Recortar zonas PNG (C#)",
+                    Ms = zoneSw.Elapsed.TotalMilliseconds
+                });
+
+                var timingText = PdfPlantaCountService.FormatTimingBlock(countsDoc.Timing);
+                SetStatus("Concluído. " + (countsDoc.Timing.SlowestStepId != null
+                    ? "Passo mais lento: ver painel Estado."
+                    : "Ver tempos no painel Estado."));
+
+                var message = "2 imagens guardadas:\n" +
+                              string.Join("\n", result.ExportedPngPaths) +
+                              "\n\nContagens (só planta):\n" +
+                              countsDoc.CountsJsonPath;
+                if (!string.IsNullOrWhiteSpace(timingText))
+                {
+                    message += "\n\n" + timingText;
+                }
 
                 MessageBox.Show(
-                    "2 imagens guardadas:\n" +
-                    string.Join("\n", result.ExportedPngPaths) +
-                    "\n\nContagens (só planta):\n" +
-                    countsDoc.CountsJsonPath,
+                    message,
                     "Zonas exportadas",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);

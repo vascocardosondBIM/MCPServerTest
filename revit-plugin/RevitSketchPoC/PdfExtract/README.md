@@ -8,7 +8,7 @@ Módulo organizado para extração optimizada de PDF. O **Phase1_VectorExtractio
 2. Abre o **editor de 2 zonas** automaticamente:
    - **Zona 1 — Planta** (`zones/planta/preview.png`)
    - **Zona 2 — Descrição** (`zones/descricao/preview.png`)
-3. **Exportar 2 zonas** — recorta o preview, grava `pdf_extract_zones.json` e **conta elementos só na planta** (linhas, retângulos, words, cores, … — **apenas totais**, sem JSON por entidade).
+3. **Exportar 2 zonas** — recorta o preview, grava `pdf_extract_zones.json`, **conta elementos só na planta** e regista **sinais topológicos informativos** (intersections, adjacent_entities, contained_in — sem afectar o Tipo 1–7).
 
 ## Output
 
@@ -19,7 +19,12 @@ preview/page.png
 session.json
 pdf_extract_zones.json
 zones/planta/preview.png
-zones/planta/planta_element_counts.json
+zones/planta/zone_full_render.png              ← render PDF da zona a 300 DPI (base máscaras pixel)
+zones/planta/by_color_vector/{RRGGBB}/page.png   ← replay dos drawings PDF dessa cor (300 DPI)
+zones/planta/by_color_vector/by_color_manifest.json
+zones/planta/by_color_pixels/{RRGGBB}/page.png   ← máscara pixel (0,1% < área < 80%)
+zones/planta/by_color_pixels/by_color_manifest.json
+zones/planta/planta_element_counts.json   ← v3: cores vector + pixels + color_assessment + colors_export + topology
 zones/descricao/preview.png
 ```
 

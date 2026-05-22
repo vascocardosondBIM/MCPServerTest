@@ -11,7 +11,6 @@ namespace RevitSketchPoC.PdfExtract.Services
 {
     public static class PdfExtractPreviewService
     {
-        private const int TimeoutMs = 5 * 60 * 1000;
 
         public static PdfExtractPreviewResult GeneratePreview(PdfExtractPreviewRequest request)
         {
@@ -59,7 +58,10 @@ namespace RevitSketchPoC.PdfExtract.Services
                 request.PdfPageNumber.ToString(inv) + " " +
                 dpi.ToString(inv);
 
-            PythonProcessRunner.RunReturningStdout(args, TimeoutMs, "Falha ao gerar preview do PDF (PyMuPDF).");
+            PythonProcessRunner.RunReturningStdout(
+                args,
+                PdfExtractPythonTimeouts.PreviewMs,
+                "Falha ao gerar preview do PDF (PyMuPDF).");
 
             var previewPath = Path.Combine(outputRoot, PdfExtractArtifactLayout.PreviewPagePng);
             var sessionPath = Path.Combine(outputRoot, PdfExtractArtifactLayout.SessionFileName);

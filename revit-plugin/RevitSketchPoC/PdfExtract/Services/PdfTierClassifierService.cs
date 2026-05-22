@@ -26,11 +26,13 @@ namespace RevitSketchPoC.PdfExtract.Services
 
             var c = countsDoc.Counts;
             var colors = countsDoc.Colors;
+            var pixelColors = countsDoc.PixelColors;
+            var assessment = countsDoc.ColorAssessment;
 
             var geometry = ClassifyGeometry(c);
             var text = ClassifyText(c);
-            var color = ClassifyColor(c, colors);
-            var planType = ClassifyPlanType(c, geometry, text, color);
+            var color = ClassifyColor(colors, pixelColors, assessment);
+            var planType = ClassifyPlanType(c, geometry, text, assessment);
 
             var profileKey = geometry.TierId + "-" + text.TierId + "-" + color.TierId;
             var summary = BuildSummaryLine(planType, geometry, text, color);
@@ -230,57 +232,55 @@ namespace RevitSketchPoC.PdfExtract.Services
         }
 
         private static PdfTierAxisResult ClassifyColor(
-            PdfPlantaElementCounts c,
-            PdfPlantaColorStatistics colors)
+            PdfPlantaColorStatistics colors,
+            PdfPlantaPixelColorStatistics pixelColors,
+            PdfPlantaColorAssessment assessment)
         {
             var distinct = colors.DistinctCombined;
-            var topStroke = colors.TopStroke.FirstOrDefault();
-            var topFill = colors.TopFill.FirstOrDefault();
-            var styleEntities = Math.Max(1, c.Lines + c.Polylines + c.Beziers + c.Rectangles + c.Quads);
-            var dominantShare = 0.0;
-            if (topStroke != null)
-            {
-                dominantShare = Math.Max(dominantShare, topStroke.EntityCount / (double)styleEntities);
-            }
-
-            if (topFill != null)
-            {
-                dominantShare = Math.Max(dominantShare, topFill.EntityCount / (double)styleEntities);
-            }
+            var sigVector = colors.SignificantColorCount;
+            var sigPixel = pixelColors.SignificantColorCount;
+            var workable = assessment.WorkableForPlanType;
+            var paletteBreadth = Math.Max(distinct, Math.Max(sigVector, sigPixel));
 
             var signals = new Dictionary<string, object>
             {
                 ["distinct_stroke"] = colors.DistinctStroke,
                 ["distinct_fill"] = colors.DistinctFill,
                 ["distinct_combined"] = distinct,
-                ["dominant_color_entity_share"] = Math.Round(dominantShare, 4)
+                ["significant_vector_colors"] = sigVector,
+                ["significant_pixel_colors"] = sigPixel,
+                ["workable_for_plan_type"] = workable,
+                ["workable_by_vector"] = assessment.WorkableByVector,
+                ["workable_by_pixels"] = assessment.WorkableByPixels,
+                ["pixel_distinct_combined"] = pixelColors.DistinctCombined
             };
 
             PdfColorTier tier;
             string rationale;
 
-            if (distinct <= PdfTierThresholds.MonochromeMaxDistinctColors ||
-                dominantShare >= PdfTierThresholds.DominantColorMinEntityShare)
+            if (!workable)
             {
                 tier = PdfColorTier.C0_Monochrome;
-                rationale = distinct <= PdfTierThresholds.MonochromeMaxDistinctColors
-                    ? "Paleta muito reduzida (≤ " + PdfTierThresholds.MonochromeMaxDistinctColors + " cores distintas)."
-                    : "Uma cor domina a maior parte da geometria com estilo.";
+                rationale = string.IsNullOrWhiteSpace(assessment.Rationale)
+                    ? "Sem paleta trabalhável (menos de " +
+                      PdfTierThresholds.MinSignificantColorsForWorkablePalette +
+                      " cores significativas no vector nem no preview da planta)."
+                    : "Sem paleta trabalhável para segmentação: " + assessment.Rationale;
             }
-            else if (distinct <= PdfTierThresholds.LowPaletteMaxDistinctColors)
+            else if (paletteBreadth <= PdfTierThresholds.LowPaletteMaxDistinctColors)
             {
                 tier = PdfColorTier.C1_Low;
-                rationale = "Poucas cores distintas na geometria.";
+                rationale = "Paleta trabalhável com poucas cores significativas (vector e/ou preview).";
             }
-            else if (distinct <= PdfTierThresholds.MediumPaletteMaxDistinctColors)
+            else if (paletteBreadth <= PdfTierThresholds.MediumPaletteMaxDistinctColors)
             {
                 tier = PdfColorTier.C2_Medium;
-                rationale = "Paleta intermédia típica de plantas CAD coloridas.";
+                rationale = "Paleta trabalhável intermédia — típico de plantas com zonas coloridas (laranja/verde, etc.).";
             }
             else
             {
                 tier = PdfColorTier.C3_High;
-                rationale = "Muitas cores distintas — possível legenda multicor ou sobreposição complexa.";
+                rationale = "Muitas cores significativas no vector e/ou na imagem da planta.";
             }
 
             return ToAxisResult("color", 3, tier, signals, rationale);
@@ -290,13 +290,13 @@ namespace RevitSketchPoC.PdfExtract.Services
             PdfPlantaElementCounts c,
             PdfTierAxisResult geometry,
             PdfTierAxisResult text,
-            PdfTierAxisResult color)
+            PdfPlantaColorAssessment assessment)
         {
             var linework = c.Lines + c.Polylines + c.Beziers;
             var hasUsefulVector = linework >= PdfTierThresholds.MinLineworkForVectorPlan || c.GeometryTotal > 0;
             var hasTextVariety = c.Words >= PdfTierThresholds.MinWordsForTextVariety;
             var hasWorkableColorLayers =
-                color.TierId != "C0" &&
+                assessment.WorkableForPlanType &&
                 c.GeometryTotal > 0;
             var detailedSeparatedElements = geometry.TierId == "G1" || geometry.TierId == "G2";
 

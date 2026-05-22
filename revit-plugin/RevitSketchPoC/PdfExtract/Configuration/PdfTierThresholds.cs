@@ -33,15 +33,25 @@ namespace RevitSketchPoC.PdfExtract.Configuration
         /// <summary>Rect+quad representam ≥ esta fração do total geom → tendência G2.</summary>
         public const double ShapeHeavyMinRatioOfGeometry = 0.20;
 
-        // --- Cores (eixo 3) ---
+        // --- Cores (eixo 3) — vector ---
         public const int MonochromeMaxDistinctColors = 2;
         public const int LowPaletteMaxDistinctColors = 5;
         public const int MediumPaletteMaxDistinctColors = 12;
 
-        /// <summary>Se uma cor representa ≥ esta fração das entidades com estilo, reforça C0.</summary>
-        public const double DominantColorMinEntityShare = 0.80;
+        /// <summary>Mínimo de entidades com uma cor para contar como “significativa” no vector.</summary>
+        public const int MinEntitiesPerSignificantColor = 8;
 
-        /// <summary>Mínimo de cores distintas para considerar cor como camada trabalhável.</summary>
-        public const int MinDistinctColorsForWorkableColorLayers = 3;
+        /// <summary>Mínimo de cores significativas (vector ou pixel) para paleta trabalhável.</summary>
+        public const int MinSignificantColorsForWorkablePalette = 3;
+
+        // --- Cores (eixo 3) — pixels na preview da planta ---
+        public const int PixelColorToleranceRgb = 24;
+        public const int PixelSampleStep = 3;
+
+        /// <summary>Área mínima (0–1) de uma cor no recorte planta para ser significativa.</summary>
+        public const double MinPixelAreaRatioSignificant = 0.008;
+
+        /// <summary>Mínimo de amostras de pixel após clustering para validar uma cor.</summary>
+        public const int MinPixelSamplesPerColor = 40;
     }
 }
