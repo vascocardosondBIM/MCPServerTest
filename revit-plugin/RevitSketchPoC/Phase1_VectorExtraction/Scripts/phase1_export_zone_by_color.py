@@ -20,6 +20,9 @@ DEFAULT_DPI = 300
 DEFAULT_TOLERANCE = 32
 MAX_COLOR_GROUPS = 48
 WHITE_THRESHOLD = 248
+# Modo teste: desativa escrita de JSONs filtrados por cor (geometry/*.json)
+# para reduzir custo de I/O sem remover o código.
+TEST_MODE_SKIP_ENTITY_JSON_OUTPUT = True
 
 
 def r(v):
@@ -342,8 +345,11 @@ def main():
         os.makedirs(color_dir, exist_ok=True)
         png_path = os.path.join(color_dir, 'page.png')
         save_color_mask_png(zone_pix, (tr, tg, tb), tolerance, png_path)
-        json_count = filter_json_entities_by_color(
-            region_geom, hex_key, members, tolerance, color_dir)
+        if TEST_MODE_SKIP_ENTITY_JSON_OUTPUT:
+            json_count = 0
+        else:
+            json_count = filter_json_entities_by_color(
+                region_geom, hex_key, members, tolerance, color_dir)
         manifest['colors'].append({
             'hex': '#' + hex_key,
             'member_keys': ['#' + m for m in members],
