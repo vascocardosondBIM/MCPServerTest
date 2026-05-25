@@ -622,6 +622,109 @@ def color_keys_for_drawing(drawing):
     return list(keys)
 
 
+def display_matrix(page, dpi):
+    """Mesma transformação que page.get_pixmap(dpi=dpi) (inclui rotação da página)."""
+    zoom = float(dpi) / 72.0
+    return fitz.Matrix(zoom, zoom) * page.rotation_matrix
+
+
+def irects_intersect(a, b):
+    return not (a & b).is_empty
+
+
+def pdf_rect_to_display_irect(pdf_rect, mat):
+    r = fitz.Rect(pdf_rect)
+    xs, ys = [], []
+    for x, y in ((r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)):
+        tp = fitz.Point(x, y) * mat
+        xs.append(tp.x)
+        ys.append(tp.y)
+    return fitz.IRect(min(xs), min(ys), max(xs), max(ys))
+
+
+def _drawing_path_display_irect(drawing, mat):
+    xs, ys = [], []
+    for item in drawing.get('items') or []:
+        if not item:
+            continue
+        op = item[0] if isinstance(item[0], str) else str(item[0])
+        pts = []
+        if op == 'l' and len(item) >= 3:
+            pts = [item[1], item[2]]
+        elif op == 'c' and len(item) >= 5:
+            pts = [item[1], item[2], item[3], item[4]]
+        elif op == 're' and len(item) >= 2:
+            rc = fitz.Rect(item[1])
+            pts = [
+                fitz.Point(rc.x0, rc.y0), fitz.Point(rc.x1, rc.y0),
+                fitz.Point(rc.x1, rc.y1), fitz.Point(rc.x0, rc.y1),
+            ]
+        elif op == 'qu' and len(item) >= 2:
+            q = item[1]
+            for attr in ('ul', 'ur', 'll', 'lr'):
+                if hasattr(q, attr):
+                    pts.append(getattr(q, attr))
+        for pt in pts:
+            tp = fitz.Point(pt.x, pt.y) * mat if hasattr(pt, 'x') else fitz.Point(pt[0], pt[1]) * mat
+            xs.append(tp.x)
+            ys.append(tp.y)
+    if not xs:
+        return fitz.IRect(0, 0, 0, 0)
+    return fitz.IRect(min(xs), min(ys), max(xs), max(ys))
+
+
+def drawing_intersects_crop(page, drawing, crop_irect, dpi):
+    """Drawing intersecta o recorte preview (pixmap display), alinhado com zone_full_render."""
+    mat = display_matrix(page, dpi)
+    try:
+        rect = drawing.get('rect')
+        if rect is not None:
+            disp = pdf_rect_to_display_irect(rect, mat)
+            if not disp.is_empty:
+                return irects_intersect(disp, crop_irect)
+    except Exception:
+        pass
+    disp = _drawing_path_display_irect(drawing, mat)
+    if disp.is_empty:
+        return False
+    return irects_intersect(disp, crop_irect)
+
+
+def raw_point_to_local_pt(page, raw_pt, crop_irect, dpi, margin=0.0):
+    """PDF user space → ponto local na página de export (pt), alinhado ao crop preview."""
+    if hasattr(raw_pt, 'x'):
+        px, py = float(raw_pt.x), float(raw_pt.y)
+    else:
+        px, py = float(raw_pt[0]), float(raw_pt[1])
+    tp = fitz.Point(px, py) * display_matrix(page, dpi)
+    lx = (tp.x - crop_irect.x0) * 72.0 / float(dpi) + margin
+    ly = (tp.y - crop_irect.y0) * 72.0 / float(dpi) + margin
+    return fitz.Point(lx, ly)
+
+
+def raw_segment_intersects_crop(page, p0, p1, crop_irect, dpi):
+    mat = display_matrix(page, dpi)
+    pts = []
+    for p in (p0, p1):
+        tp = fitz.Point(float(p['x']), float(p['y'])) * mat
+        pts.append((tp.x, tp.y))
+    seg = fitz.IRect(
+        min(pts[0][0], pts[1][0]), min(pts[0][1], pts[1][1]),
+        max(pts[0][0], pts[1][0]), max(pts[0][1], pts[1][1]),
+    )
+    if irects_intersect(seg, crop_irect):
+        return True
+    for x, y in pts:
+        if (crop_irect.x0 <= x < crop_irect.x1 and crop_irect.y0 <= y < crop_irect.y1):
+            return True
+    return False
+
+
+def raw_bbox_intersects_crop(page, bbox_pt, crop_irect, dpi):
+    mat = display_matrix(page, dpi)
+    return irects_intersect(pdf_rect_to_display_irect(bbox_pt, mat), crop_irect)
+
+
 def drawing_intersects_zone(drawing, zone_bbox, rotation, raw_w, raw_h):
     try:
         rect = drawing.get('rect')
@@ -646,12 +749,12 @@ def drawing_matches_color(drawing, rep_hex, member_hex_keys, tolerance=COLOR_EXP
     return False
 
 
-def collect_export_vector_color_hex(vector_colors, page_drawings, zone_bbox, rotation, raw_w, raw_h):
+def collect_export_vector_color_hex(vector_colors, page_drawings, page, crop_irect, dpi):
     hexes = []
     for h in vector_colors.get('all_combined_hex') or []:
         hexes.append(h)
     for d in page_drawings:
-        if not drawing_intersects_zone(d, zone_bbox, rotation, raw_w, raw_h):
+        if not drawing_intersects_crop(page, d, crop_irect, dpi):
             continue
         for hk in color_keys_for_drawing(d):
             if not is_near_white_hex(hk):
@@ -927,6 +1030,7 @@ def collect_vector_entities_for_color(
 
 
 def _shape_point_local(raw_pt, zone_bbox, rotation, raw_w, raw_h, margin):
+    """Legado (derotated) — preferir raw_point_to_local_pt para export vector."""
     x0, y0, _, _ = [float(v) for v in zone_bbox]
     if hasattr(raw_pt, 'x'):
         px, py = float(raw_pt.x), float(raw_pt.y)
@@ -937,33 +1041,34 @@ def _shape_point_local(raw_pt, zone_bbox, rotation, raw_w, raw_h, margin):
 
 
 def render_drawings_for_color_png(
-        page_drawings, zone_bbox, rotation, raw_w, raw_h,
-        rep_hex, member_hex_keys, out_path, dpi=VECTOR_EXPORT_DPI):
-    """Recria PNG repetindo path items dos drawings PDF dessa cor (espaço da zona)."""
-    x0, y0, x1, y1 = [float(v) for v in zone_bbox]
-    w_pt = max(1.0, x1 - x0)
-    h_pt = max(1.0, y1 - y0)
+        page, page_drawings, crop_irect, dpi,
+        rep_hex, member_hex_keys, out_path):
+    """Replay drawings PDF da cor — recorte alinhado ao preview (rotation_matrix)."""
+    cw = max(1, int(crop_irect.width))
+    ch = max(1, int(crop_irect.height))
+    w_pt = max(1.0, cw * 72.0 / float(dpi))
+    h_pt = max(1.0, ch * 72.0 / float(dpi))
     margin = VECTOR_PAGE_MARGIN_PT
     members = member_hex_keys or [rep_hex]
 
     selected = []
     for d in page_drawings:
-        if not drawing_intersects_zone(d, zone_bbox, rotation, raw_w, raw_h):
+        if not drawing_intersects_crop(page, d, crop_irect, dpi):
             continue
         if drawing_matches_color(d, rep_hex, members):
             selected.append(d)
 
     doc = fitz.open()
-    page = doc.new_page(width=w_pt + 2 * margin, height=h_pt + 2 * margin)
+    out_page = doc.new_page(width=w_pt + 2 * margin, height=h_pt + 2 * margin)
 
     def lpt(raw_pt):
-        return _shape_point_local(raw_pt, zone_bbox, rotation, raw_w, raw_h, margin)
+        return raw_point_to_local_pt(page, raw_pt, crop_irect, dpi, margin)
 
     for d in selected:
         stroke = color_to_rgb(d.get('color')) or [0, 0, 0]
         fill = color_to_rgb(d.get('fill'))
         width = max(0.1, float(d.get('width') or 0.5))
-        sh = page.new_shape()
+        sh = out_page.new_shape()
         has_path = False
         for item in d.get('items') or []:
             if not item:
@@ -1002,7 +1107,7 @@ def render_drawings_for_color_png(
             sh.finish(color=_fitz_rgb01(stroke), width=width, closePath=False)
         sh.commit()
 
-    pix = page.get_pixmap(dpi=dpi, alpha=False)
+    pix = out_page.get_pixmap(dpi=dpi, alpha=False)
     os.makedirs(os.path.dirname(out_path) or '.', exist_ok=True)
     pix.save(out_path)
     pix = None
@@ -1010,8 +1115,132 @@ def render_drawings_for_color_png(
     return len(selected)
 
 
+def render_raw_entities_for_color_png(page, crop_irect, dpi, bundle, out_path):
+    """Fallback: entidades parseadas (coords PDF raw) recortadas como o preview."""
+    cw = max(1, int(crop_irect.width))
+    ch = max(1, int(crop_irect.height))
+    w_pt = max(1.0, cw * 72.0 / float(dpi))
+    h_pt = max(1.0, ch * 72.0 / float(dpi))
+    margin = VECTOR_PAGE_MARGIN_PT
+
+    doc = fitz.open()
+    out_page = doc.new_page(width=w_pt + 2 * margin, height=h_pt + 2 * margin)
+
+    def lpt_dict(p):
+        return raw_point_to_local_pt(page, p, crop_irect, dpi, margin)
+
+    for ln in bundle['lines']:
+        style = ln.get('style') or {}
+        stroke = style.get('stroke_color') or [0, 0, 0]
+        width = max(0.1, float(style.get('stroke_width_pt') or 0.5))
+        sh = out_page.new_shape()
+        sh.draw_line(lpt_dict(ln['from']), lpt_dict(ln['to']))
+        sh.finish(color=_fitz_rgb01(stroke), width=width, closePath=False)
+        sh.commit()
+
+    for bz in bundle['beziers']:
+        style = bz.get('style') or {}
+        stroke = style.get('stroke_color') or [0, 0, 0]
+        width = max(0.1, float(style.get('stroke_width_pt') or 0.5))
+        sh = out_page.new_shape()
+        sh.draw_bezier(
+            lpt_dict(bz['p1']), lpt_dict(bz['p2']),
+            lpt_dict(bz['p3']), lpt_dict(bz['p4']))
+        sh.finish(color=_fitz_rgb01(stroke), width=width, closePath=False)
+        sh.commit()
+
+    for rc in bundle['rectangles']:
+        style = rc.get('style') or {}
+        stroke = style.get('stroke_color') or [0, 0, 0]
+        fill = style.get('fill_color')
+        bb = rc['bbox_pt']
+        p0 = lpt_dict({'x': bb[0], 'y': bb[1]})
+        p1 = lpt_dict({'x': bb[2], 'y': bb[3]})
+        rect = fitz.Rect(p0, p1)
+        sh = out_page.new_shape()
+        sh.draw_rect(rect)
+        if fill:
+            sh.finish(color=_fitz_rgb01(stroke), fill=_fitz_rgb01(fill), width=0.1, closePath=True)
+        else:
+            sh.finish(color=_fitz_rgb01(stroke), width=0.1, closePath=True)
+        sh.commit()
+
+    for qd in bundle['quads']:
+        style = qd.get('style') or {}
+        stroke = style.get('stroke_color') or [0, 0, 0]
+        fill = style.get('fill_color')
+        pts = qd.get('points') or []
+        if len(pts) < 4:
+            continue
+        lpts = [lpt_dict(p) for p in pts[:4]]
+        sh = out_page.new_shape()
+        sh.draw_quad(fitz.Quad(lpts[0], lpts[1], lpts[2], lpts[3]))
+        if fill:
+            sh.finish(color=_fitz_rgb01(stroke), fill=_fitz_rgb01(fill), width=0.1, closePath=True)
+        else:
+            sh.finish(color=_fitz_rgb01(stroke), width=0.1, closePath=True)
+        sh.commit()
+
+    for h in bundle['hatches']:
+        fill = h.get('fill_color') or [0, 0, 0]
+        bb = h['bbox_pt']
+        p0 = lpt_dict({'x': bb[0], 'y': bb[1]})
+        p1 = lpt_dict({'x': bb[2], 'y': bb[3]})
+        rect = fitz.Rect(p0, p1)
+        sh = out_page.new_shape()
+        sh.draw_rect(rect)
+        sh.finish(fill=_fitz_rgb01(fill), color=_fitz_rgb01(fill), closePath=True)
+        sh.commit()
+
+    pix = out_page.get_pixmap(dpi=dpi, alpha=False)
+    os.makedirs(os.path.dirname(out_path) or '.', exist_ok=True)
+    pix.save(out_path)
+    pix = None
+    doc.close()
+
+
+def _filter_raw_entities_in_crop(page, crop_irect, dpi, lines, beziers, rectangles, quads, polylines, hatches):
+    line_by_id = {ln['id']: ln for ln in lines}
+    out_lines = [
+        ln for ln in lines
+        if raw_segment_intersects_crop(page, ln['from'], ln['to'], crop_irect, dpi)]
+    out_beziers = []
+    for bz in beziers:
+        pts = [bz[k] for k in ('p1', 'p2', 'p3', 'p4')]
+        hit = any(
+            raw_segment_intersects_crop(page, pts[i], pts[i + 1], crop_irect, dpi)
+            for i in range(3))
+        hit = hit or raw_segment_intersects_crop(page, pts[0], pts[3], crop_irect, dpi)
+        if hit:
+            out_beziers.append(bz)
+    out_rects = [
+        rc for rc in rectangles
+        if raw_bbox_intersects_crop(page, rc['bbox_pt'], crop_irect, dpi)]
+    out_quads = []
+    for qd in quads:
+        npts = qd.get('points') or []
+        if not npts:
+            continue
+        xs = [float(p['x']) for p in npts]
+        ys = [float(p['y']) for p in npts]
+        if raw_bbox_intersects_crop(
+                page, [min(xs), min(ys), max(xs), max(ys)], crop_irect, dpi):
+            out_quads.append(qd)
+    out_polylines = []
+    for pl in polylines:
+        for sid in pl.get('segment_line_ids', []):
+            ln = line_by_id.get(sid)
+            if ln and raw_segment_intersects_crop(page, ln['from'], ln['to'], crop_irect, dpi):
+                out_polylines.append(pl)
+                break
+    out_hatches = [
+        h for h in hatches
+        if raw_bbox_intersects_crop(page, h['bbox_pt'], crop_irect, dpi)]
+    return out_lines, out_beziers, out_rects, out_quads, out_polylines, out_hatches
+
+
 def render_vector_entities_png(bundle, zone_bbox, out_path, dpi=VECTOR_EXPORT_DPI):
-    """Fallback: redesenho a partir de entidades já filtradas na zona."""
+    """Legado (derotated bbox) — não usar; ver render_raw_entities_for_color_png."""
     x0, y0, x1, y1 = [float(v) for v in zone_bbox]
     w_pt = max(1.0, x1 - x0)
     h_pt = max(1.0, y1 - y0)
@@ -1116,19 +1345,21 @@ def _write_color_manifest(manifest, by_dir, rel_subdir):
 
 
 def export_planta_by_color_vector(
-        vector_colors, page_drawings, filtered_lines, filtered_beziers, filtered_rects,
-        filtered_quads, filtered_polylines, filtered_hatches, zone_bbox, rotation, raw_w, raw_h,
+        vector_colors, page, page_drawings, crop_irect, dpi,
+        raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
         planta_dir, timing_ms_out=None):
-    """by_color_vector/{RRGGBB}/page.png — paths PDF da cor (replay drawings), 300 DPI."""
+    """by_color_vector/{RRGGBB}/page.png — replay drawings, crop = preview norm."""
     rel_subdir = 'zones/planta/by_color_vector'
     by_dir = os.path.join(planta_dir, 'by_color_vector')
     os.makedirs(by_dir, exist_ok=True)
 
     manifest = {
-        'schema': 'pdf_extract.planta_by_color_vector.v2',
-        'render_mode': 'pdf_drawings_replay',
+        'schema': 'pdf_extract.planta_by_color_vector.v3',
+        'render_mode': 'pdf_drawings_replay_preview_crop',
         'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
-        'dpi': VECTOR_EXPORT_DPI,
+        'dpi': dpi,
+        'crop_irect': [crop_irect.x0, crop_irect.y0, crop_irect.x1, crop_irect.y1],
+        'coordinate_space': 'preview_image_normalized',
         'tolerance_rgb': COLOR_EXPORT_VECTOR_TOLERANCE,
         'merge_tolerance': COLOR_EXPORT_MERGE_TOLERANCE,
         'colors': [],
@@ -1137,10 +1368,14 @@ def export_planta_by_color_vector(
 
     t_loop_start = time.perf_counter()
     render_ms = 0.0
-    line_by_id = {ln['id']: ln for ln in filtered_lines}
+    line_by_id = {ln['id']: ln for ln in raw_lines}
+    crop_lines, crop_beziers, crop_rects, crop_quads, crop_polylines, crop_hatches = (
+        _filter_raw_entities_in_crop(
+            page, crop_irect, dpi,
+            raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches))
 
     vector_hex = collect_export_vector_color_hex(
-        vector_colors, page_drawings, zone_bbox, rotation, raw_w, raw_h)
+        vector_colors, page_drawings, page, crop_irect, dpi)
     color_groups = export_color_groups_for_export(vector_hex)
 
     for group in color_groups:
@@ -1157,18 +1392,18 @@ def export_planta_by_color_vector(
         png_path = os.path.join(color_dir, 'page.png')
         t_render = time.perf_counter()
         n_draw = render_drawings_for_color_png(
-            page_drawings, zone_bbox, rotation, raw_w, raw_h,
+            page, page_drawings, crop_irect, dpi,
             hex_key, members, png_path)
         entity_count = 0
         if n_draw <= 0:
             bundle = collect_vector_entities_for_color(
                 hex_key, members,
-                filtered_lines, filtered_beziers, filtered_rects, filtered_quads,
-                filtered_polylines, filtered_hatches, line_by_id,
+                crop_lines, crop_beziers, crop_rects, crop_quads,
+                crop_polylines, crop_hatches, line_by_id,
                 COLOR_EXPORT_VECTOR_TOLERANCE)
             entity_count = bundle['entity_count']
             if entity_count > 0:
-                render_vector_entities_png(bundle, zone_bbox, png_path)
+                render_raw_entities_for_color_png(page, crop_irect, dpi, bundle, png_path)
                 n_draw = 1
         render_ms += (time.perf_counter() - t_render) * 1000.0
         if n_draw <= 0:
@@ -1345,15 +1580,18 @@ def export_planta_by_color_pixels(zone_pix, zone_render_path, planta_dir, timing
 
 
 def export_planta_colors_bundle(
-        zone_pix, zone_render_path, vector_colors, page_drawings,
-        filtered_lines, filtered_beziers, filtered_rects, filtered_quads,
-        filtered_polylines, filtered_hatches, zone_bbox, rotation, raw_w, raw_h,
-        planta_dir):
+        zone_pix, zone_render_path, zone_render_meta, vector_colors, page, page_drawings,
+        raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
+        planta_dir, dpi=COLOR_EXPORT_DPI):
+    crop = zone_render_meta.get('crop_irect')
+    if not crop or len(crop) < 4:
+        raise ValueError('crop_irect em falta — regera zone_full_render primeiro.')
+    crop_irect = fitz.IRect(int(crop[0]), int(crop[1]), int(crop[2]), int(crop[3]))
     vec_timing = {}
     px_timing = {}
     vector_manifest = export_planta_by_color_vector(
-        vector_colors, page_drawings, filtered_lines, filtered_beziers, filtered_rects,
-        filtered_quads, filtered_polylines, filtered_hatches, zone_bbox, rotation, raw_w, raw_h,
+        vector_colors, page, page_drawings, crop_irect, dpi,
+        raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
         planta_dir, vec_timing)
     pixels_manifest = export_planta_by_color_pixels(
         zone_pix, zone_render_path, planta_dir, px_timing)
@@ -1688,10 +1926,9 @@ def main():
 
     with timer.step('export_colors_bundle', 'PNG por cor (vector + pixels)'):
         colors_export = export_planta_colors_bundle(
-            zone_pix, zone_render_path, colors, page_drawings,
-            filtered_lines, filtered_beziers, filtered_rects, filtered_quads,
-            filtered_polylines, filtered_hatches, zone_bbox, rotation, raw_w, raw_h,
-            planta_dir)
+            zone_pix, zone_render_path, zone_render_meta, colors, page, page_drawings,
+            lines, beziers, rectangles, quads, polylines, hatches,
+            planta_dir, COLOR_EXPORT_DPI)
         exp_tm = colors_export.get('timing_ms') or {}
         timer.add(
             'export_color_vector_render',
