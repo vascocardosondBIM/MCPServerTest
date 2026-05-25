@@ -535,7 +535,7 @@ def derotated_bbox_to_raw_rect(bbox, rotation, width, height):
 
 
 def render_zone_pixmap_from_pdf(page, zone_bbox, rotation, raw_w, raw_h, dpi, dest_path=None):
-    """Render fiel da zona planta a partir do PDF (não o preview 96 DPI recortado)."""
+    """Clip PDF em espaço derotado (legado — vector; não usar para zone_full_render)."""
     clip = derotated_bbox_to_raw_rect(zone_bbox, rotation, raw_w, raw_h) & page.rect
     if clip.is_empty:
         clip = page.rect
@@ -544,6 +544,70 @@ def render_zone_pixmap_from_pdf(page, zone_bbox, rotation, raw_w, raw_h, dpi, de
         os.makedirs(os.path.dirname(dest_path) or '.', exist_ok=True)
         pix.save(dest_path)
     return pix, clip
+
+
+def norm_to_preview_pixel_irect(norm, pix_width, pix_height):
+    """Mesmas fracções que o editor/C# (preview_image_normalized) → IRect no pixmap."""
+    pw = max(1, int(pix_width))
+    ph = max(1, int(pix_height))
+    x0 = int(math.floor(clamp01(norm[0]) * pw))
+    y0 = int(math.floor(clamp01(norm[1]) * ph))
+    x1 = int(math.ceil(clamp01(norm[2]) * pw))
+    y1 = int(math.ceil(clamp01(norm[3]) * ph))
+    x1 = max(x1, x0 + 1)
+    y1 = max(y1, y0 + 1)
+    x1 = min(x1, pw)
+    y1 = min(y1, ph)
+    return fitz.IRect(x0, y0, x1, y1)
+
+
+def crop_pixmap(source_pix, irect):
+    """
+    Recorte por IRect copiando samples (evita Pixmap(pix, rect), que falha em PyMuPDF + Python 3.14).
+    """
+    x0, y0, x1, y1 = int(irect.x0), int(irect.y0), int(irect.x1), int(irect.y1)
+    cw, ch = x1 - x0, y1 - y0
+    sw, sh, n = int(source_pix.width), int(source_pix.height), int(source_pix.n)
+    if cw < 1 or ch < 1 or n < 3:
+        raise ValueError('Recorte de pixmap inválido.')
+    src = source_pix.samples
+    out = bytearray(cw * ch * n)
+    stride_src = sw * n
+    stride_dst = cw * n
+    for row in range(ch):
+        src_off = (y0 + row) * stride_src + x0 * n
+        dst_off = row * stride_dst
+        out[dst_off:dst_off + stride_dst] = src[src_off:src_off + stride_dst]
+    return fitz.Pixmap(source_pix.colorspace, cw, ch, out, source_pix.alpha)
+
+
+def render_zone_pixmap_from_preview_norm(page, planta_norm, dpi, dest_path=None):
+    """
+    Render da página como no preview (get_pixmap sem clip PDF), depois recorte por bbox_norm.
+    Alinha zone_full_render e máscaras pixel com zones/planta/preview.png.
+    """
+    full_pix = page.get_pixmap(dpi=dpi, alpha=False)
+    page_size = [int(full_pix.width), int(full_pix.height)]
+    rect = norm_to_preview_pixel_irect(planta_norm, full_pix.width, full_pix.height)
+    bounds = fitz.IRect(0, 0, full_pix.width, full_pix.height)
+    rect &= bounds
+    if rect.is_empty or rect.width < 1 or rect.height < 1:
+        full_pix = None
+        raise ValueError(
+            'Zona planta inválida no pixmap do preview (bbox_norm fora da imagem).')
+    zone_pix = crop_pixmap(full_pix, rect)
+    full_pix = None
+    if dest_path:
+        os.makedirs(os.path.dirname(dest_path) or '.', exist_ok=True)
+        zone_pix.save(dest_path)
+    meta = {
+        'method': 'preview_norm_pixmap_crop',
+        'coordinate_space': 'preview_image_normalized',
+        'page_pix': page_size,
+        'crop_irect': [rect.x0, rect.y0, rect.x1, rect.y1],
+        'zone_pix': [int(zone_pix.width), int(zone_pix.height)],
+    }
+    return zone_pix, meta
 
 
 def color_keys_for_drawing(drawing):
@@ -1195,7 +1259,7 @@ def export_planta_by_color_pixels(zone_pix, zone_render_path, planta_dir, timing
 
     manifest = {
         'schema': 'pdf_extract.planta_by_color_pixels.v2',
-        'render_mode': 'pixel_mask_pdf_render',
+        'render_mode': 'pixel_mask_preview_aligned_render',
         'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
         'source_render': (zone_render_path or '').replace('\\', '/'),
         'dpi': COLOR_EXPORT_DPI,
@@ -1502,6 +1566,8 @@ def main():
         raw_h = float(page_info.get('height_pt', 0))
         derot_w = float(page_info.get('derotated_width_pt', raw_w))
         derot_h = float(page_info.get('derotated_height_pt', raw_h))
+        preview_dpi = int(session.get('preview_dpi', 96))
+        preview_size_px = session.get('preview_size_px') or []
         zone_bbox = norm_to_zone_bbox(planta_norm, derot_w, derot_h)
 
     with timer.step('parse_drawings', 'Abrir PDF + parse get_drawings'):
@@ -1535,14 +1601,14 @@ def main():
                 min(p['x'] for p in pts), min(p['y'] for p in pts),
                 max(p['x'] for p in pts), max(p['y'] for p in pts),
             ]
-        if bboxes_intersect(bb, zone_bbox):
-            filtered_beziers.append({
-                **bz,
-                'p1': norm_point(bz['p1'], rotation, raw_w, raw_h),
-                'p2': norm_point(bz['p2'], rotation, raw_w, raw_h),
-                'p3': norm_point(bz['p3'], rotation, raw_w, raw_h),
-                'p4': norm_point(bz['p4'], rotation, raw_w, raw_h),
-            })
+            if bboxes_intersect(bb, zone_bbox):
+                filtered_beziers.append({
+                    **bz,
+                    'p1': norm_point(bz['p1'], rotation, raw_w, raw_h),
+                    'p2': norm_point(bz['p2'], rotation, raw_w, raw_h),
+                    'p3': norm_point(bz['p3'], rotation, raw_w, raw_h),
+                    'p4': norm_point(bz['p4'], rotation, raw_w, raw_h),
+                })
 
         filtered_rects = []
         for rc in rectangles:
@@ -1611,9 +1677,14 @@ def main():
     page_drawings = page.get_drawings()
     zone_render_path = os.path.join(planta_dir, 'zone_full_render.png')
     zone_pix = None
-    with timer.step('render_zone_pdf', 'Render PDF zona planta (%d DPI)' % COLOR_EXPORT_DPI):
-        zone_pix, _clip = render_zone_pixmap_from_pdf(
-            page, zone_bbox, rotation, raw_w, raw_h, COLOR_EXPORT_DPI, zone_render_path)
+    with timer.step('render_zone_pdf', 'Render zona planta (preview norm @ %d DPI)' % COLOR_EXPORT_DPI):
+        zone_pix, zone_render_meta = render_zone_pixmap_from_preview_norm(
+            page, planta_norm, COLOR_EXPORT_DPI, zone_render_path)
+        zone_render_meta['preview_dpi'] = preview_dpi
+        zone_render_meta['export_dpi'] = COLOR_EXPORT_DPI
+        if len(preview_size_px) >= 2:
+            zone_render_meta['session_preview_size_px'] = [
+                int(preview_size_px[0]), int(preview_size_px[1])]
 
     with timer.step('export_colors_bundle', 'PNG por cor (vector + pixels)'):
         colors_export = export_planta_colors_bundle(
@@ -1671,8 +1742,10 @@ def main():
         'zone_id': 'planta',
         'zone_label': 'Planta',
         'bbox_norm': [r(x) for x in planta_norm],
+        'bbox_norm_coordinate_space': 'preview_image_normalized',
         'bbox_pt_derotated': zone_bbox,
         'coordinate_space': 'derotated_page_space',
+        'zone_full_render_crop': zone_render_meta,
         'counts': counts,
         'colors': colors,
         'colors_pixels': colors_pixels,

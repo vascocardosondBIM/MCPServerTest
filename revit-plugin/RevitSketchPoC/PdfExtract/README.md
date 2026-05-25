@@ -19,7 +19,7 @@ preview/page.png
 session.json
 pdf_extract_zones.json
 zones/planta/preview.png
-zones/planta/zone_full_render.png              ← render PDF da zona a 300 DPI (base máscaras pixel)
+zones/planta/zone_full_render.png              ← página PDF @ 300 DPI, recorte por bbox_norm (igual ao preview)
 zones/planta/by_color_vector/{RRGGBB}/page.png   ← replay dos drawings PDF dessa cor (300 DPI)
 zones/planta/by_color_vector/by_color_manifest.json
 zones/planta/by_color_pixels/{RRGGBB}/page.png   ← máscara pixel (0,1% < área < 80%)
