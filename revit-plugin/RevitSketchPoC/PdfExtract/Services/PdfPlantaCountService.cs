@@ -16,7 +16,9 @@ namespace RevitSketchPoC.PdfExtract.Services
     public static class PdfPlantaCountService
     {
 
-        public static PdfPlantaCountsDocument Run(string outputRoot)
+        public static PdfPlantaCountsDocument Run(
+            string outputRoot,
+            PdfPlantaCountRunMode runMode = PdfPlantaCountRunMode.Full)
         {
             if (string.IsNullOrWhiteSpace(outputRoot) || !Directory.Exists(outputRoot))
             {
@@ -45,7 +47,8 @@ namespace RevitSketchPoC.PdfExtract.Services
             var args =
                 "\"" + scriptPath + "\" " +
                 "\"" + pdfPath + "\" " +
-                "\"" + outputRoot + "\"";
+                "\"" + outputRoot + "\" " +
+                "\"" + ToScriptRunMode(runMode) + "\"";
 
             var pythonSw = Stopwatch.StartNew();
             PythonProcessRunner.RunReturningStdout(
@@ -84,6 +87,17 @@ namespace RevitSketchPoC.PdfExtract.Services
             });
 
             return countsDoc;
+        }
+
+        private static string ToScriptRunMode(PdfPlantaCountRunMode runMode)
+        {
+            return runMode switch
+            {
+                PdfPlantaCountRunMode.ExportVectorColors => "vector",
+                PdfPlantaCountRunMode.ExportPixelColors => "pixels",
+                PdfPlantaCountRunMode.CountsOnly => "counts_only",
+                _ => "full"
+            };
         }
 
         public static PdfPlantaCountsDocument? TryLoadFromOutputRoot(string outputRoot)

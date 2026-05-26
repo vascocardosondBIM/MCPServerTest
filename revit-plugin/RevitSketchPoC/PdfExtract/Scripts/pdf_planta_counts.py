@@ -5,7 +5,7 @@ Lê session.json + pdf_extract_zones.json no output_root, filtra por bbox da pla
 e grava zones/planta/planta_element_counts.json.
 
 Uso:
-  python pdf_planta_counts.py <pdf_path> <output_root>
+  python pdf_planta_counts.py <pdf_path> <output_root> [run_mode]
 """
 import datetime
 import hashlib
@@ -88,6 +88,17 @@ TOPOLOGY_ENDPOINT_TOLERANCE_PT = 0.35
 TOPOLOGY_MAX_PROXIMITY_LINES = 800
 CONTAINED_MIN_OUTER_AREA_RATIO = 1.05
 CONTAINED_BBOX_MARGIN_PT = 0.5
+
+
+def normalize_run_mode(raw_mode):
+    value = str(raw_mode or 'full').strip().lower()
+    if value in ('vector', 'vectors', 'export_vector_colors'):
+        return 'vector'
+    if value in ('pixel', 'pixels', 'export_pixel_colors'):
+        return 'pixels'
+    if value in ('counts_only', 'countsonly'):
+        return 'counts_only'
+    return 'full'
 
 
 def r(v):
@@ -1582,19 +1593,45 @@ def export_planta_by_color_pixels(zone_pix, zone_render_path, planta_dir, timing
 def export_planta_colors_bundle(
         zone_pix, zone_render_path, zone_render_meta, vector_colors, page, page_drawings,
         raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
-        planta_dir, dpi=COLOR_EXPORT_DPI):
+        planta_dir, dpi=COLOR_EXPORT_DPI, run_mode='full'):
     crop = zone_render_meta.get('crop_irect')
     if not crop or len(crop) < 4:
         raise ValueError('crop_irect em falta — regera zone_full_render primeiro.')
     crop_irect = fitz.IRect(int(crop[0]), int(crop[1]), int(crop[2]), int(crop[3]))
     vec_timing = {}
     px_timing = {}
-    vector_manifest = export_planta_by_color_vector(
-        vector_colors, page, page_drawings, crop_irect, dpi,
-        raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
-        planta_dir, vec_timing)
-    pixels_manifest = export_planta_by_color_pixels(
-        zone_pix, zone_render_path, planta_dir, px_timing)
+    run_mode = normalize_run_mode(run_mode)
+    run_vector = run_mode in ('full', 'vector')
+    run_pixels = run_mode in ('full', 'pixels')
+
+    vector_manifest = {
+        'schema': 'pdf_extract.planta_by_color_vector.v3',
+        'render_mode': 'skipped',
+        'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
+        'colors': [],
+        'skipped_colors': [],
+        'note': 'fluxo vector não executado neste run_mode',
+        'selected_run_mode': run_mode,
+    }
+    pixels_manifest = {
+        'schema': 'pdf_extract.planta_by_color_pixels.v2',
+        'render_mode': 'skipped',
+        'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
+        'colors': [],
+        'skipped_colors': [],
+        'note': 'fluxo pixel não executado neste run_mode',
+        'selected_run_mode': run_mode,
+    }
+
+    if run_vector:
+        vector_manifest = export_planta_by_color_vector(
+            vector_colors, page, page_drawings, crop_irect, dpi,
+            raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
+            planta_dir, vec_timing)
+    if run_pixels:
+        pixels_manifest = export_planta_by_color_pixels(
+            zone_pix, zone_render_path, planta_dir, px_timing)
+
     return {
         'vector': vector_manifest,
         'pixels': pixels_manifest,
@@ -1769,12 +1806,13 @@ def count_text(page, rotation, raw_w, raw_h, zone_bbox, run_id):
 
 def main():
     if len(sys.argv) < 3:
-        print('Uso: pdf_planta_counts.py <pdf_path> <output_root>', file=sys.stderr)
+        print('Uso: pdf_planta_counts.py <pdf_path> <output_root> [run_mode]', file=sys.stderr)
         sys.exit(2)
 
     timer = StepTimer()
     pdf_path = sys.argv[1]
     output_root = sys.argv[2]
+    run_mode = normalize_run_mode(sys.argv[3] if len(sys.argv) >= 4 else 'full')
     session_path = os.path.join(output_root, 'session.json')
     zones_path = os.path.join(output_root, 'pdf_extract_zones.json')
 
@@ -1920,15 +1958,16 @@ def main():
             page, planta_norm, COLOR_EXPORT_DPI, zone_render_path)
         zone_render_meta['preview_dpi'] = preview_dpi
         zone_render_meta['export_dpi'] = COLOR_EXPORT_DPI
+        zone_render_meta['selected_run_mode'] = run_mode
         if len(preview_size_px) >= 2:
             zone_render_meta['session_preview_size_px'] = [
                 int(preview_size_px[0]), int(preview_size_px[1])]
 
-    with timer.step('export_colors_bundle', 'PNG por cor (vector + pixels)'):
+    with timer.step('export_colors_bundle', 'PNG por cor (%s)' % run_mode):
         colors_export = export_planta_colors_bundle(
             zone_pix, zone_render_path, zone_render_meta, colors, page, page_drawings,
             lines, beziers, rectangles, quads, polylines, hatches,
-            planta_dir, COLOR_EXPORT_DPI)
+            planta_dir, COLOR_EXPORT_DPI, run_mode)
         exp_tm = colors_export.get('timing_ms') or {}
         timer.add(
             'export_color_vector_render',
@@ -1975,6 +2014,7 @@ def main():
         'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
         'source_pdf': pdf_path,
         'output_root': output_root,
+        'run_mode': run_mode,
         'page_number': page_num,
         'zone_id': 'planta',
         'zone_label': 'Planta',

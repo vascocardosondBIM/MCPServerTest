@@ -161,7 +161,9 @@ namespace RevitSketchPoC.PdfExtract.Views
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 12, 0, 0)
             };
-            footer.Children.Add(MakePrimaryButton("Exportar 2 zonas (PNG)", OnExport));
+            footer.Children.Add(MakePrimaryButton("Exportar 2 zonas (PNG)", OnExportZones));
+            footer.Children.Add(MakePrimaryButton("Extrair cores (vetores)", OnExtractVectorColors));
+            footer.Children.Add(MakePrimaryButton("Extrair cores (pixels)", OnExtractPixelColors));
             footer.Children.Add(MakeSecondaryButton("Fechar", (_, _) => Close()));
             Grid.SetRow(footer, 3);
             root.Children.Add(footer);
@@ -458,7 +460,7 @@ namespace RevitSketchPoC.PdfExtract.Views
                 (norm[3] - norm[1]) * dispH);
         }
 
-        private void OnExport(object sender, RoutedEventArgs e)
+        private void OnExportZones(object sender, RoutedEventArgs e)
         {
             if (!_planta.IsDefined || !_descricao.IsDefined)
             {
@@ -468,49 +470,10 @@ namespace RevitSketchPoC.PdfExtract.Views
 
             try
             {
-                var zoneSw = Stopwatch.StartNew();
-                var result = PdfZoneRasterExportService.Export(new PdfZonesExportRequest
-                {
-                    OutputRoot = _outputRoot,
-                    Planta = new PdfZoneDefinition
-                    {
-                        Id = _planta.Id,
-                        Label = _planta.Label,
-                        BboxNorm = _planta.BboxNorm
-                    },
-                    Descricao = new PdfZoneDefinition
-                    {
-                        Id = _descricao.Id,
-                        Label = _descricao.Label,
-                        BboxNorm = _descricao.BboxNorm
-                    }
-                });
-                zoneSw.Stop();
-
-                ZonesWereExported = true;
-                SetStatus("Zonas exportadas. A contar elementos na planta…");
-
-                var countsDoc = PdfPlantaCountService.Run(_outputRoot);
-                countsDoc.Timing.HostSteps.Insert(0, new PdfPlantaTimingStep
-                {
-                    Id = "export_zones_png",
-                    Label = "Recortar zonas PNG (C#)",
-                    Ms = zoneSw.Elapsed.TotalMilliseconds
-                });
-
-                var timingText = PdfPlantaCountService.FormatTimingBlock(countsDoc.Timing);
-                SetStatus("Concluído. " + (countsDoc.Timing.SlowestStepId != null
-                    ? "Passo mais lento: ver painel Estado."
-                    : "Ver tempos no painel Estado."));
-
+                var result = ExportZones();
                 var message = "2 imagens guardadas:\n" +
                               string.Join("\n", result.ExportedPngPaths) +
-                              "\n\nContagens (só planta):\n" +
-                              countsDoc.CountsJsonPath;
-                if (!string.IsNullOrWhiteSpace(timingText))
-                {
-                    message += "\n\n" + timingText;
-                }
+                              "\n\nAgora podes extrair cores por vetores ou por pixels.";
 
                 MessageBox.Show(
                     message,
@@ -521,6 +484,85 @@ namespace RevitSketchPoC.PdfExtract.Views
             catch (Exception ex)
             {
                 SetStatus("Falha na exportação: " + ex.Message);
+            }
+        }
+
+        private void OnExtractVectorColors(object sender, RoutedEventArgs e)
+        {
+            RunColorExtraction(PdfPlantaCountRunMode.ExportVectorColors, "vetores");
+        }
+
+        private void OnExtractPixelColors(object sender, RoutedEventArgs e)
+        {
+            RunColorExtraction(PdfPlantaCountRunMode.ExportPixelColors, "pixels");
+        }
+
+        private PdfZonesExportResult ExportZones()
+        {
+            var result = PdfZoneRasterExportService.Export(new PdfZonesExportRequest
+            {
+                OutputRoot = _outputRoot,
+                Planta = new PdfZoneDefinition
+                {
+                    Id = _planta.Id,
+                    Label = _planta.Label,
+                    BboxNorm = _planta.BboxNorm
+                },
+                Descricao = new PdfZoneDefinition
+                {
+                    Id = _descricao.Id,
+                    Label = _descricao.Label,
+                    BboxNorm = _descricao.BboxNorm
+                }
+            });
+
+            ZonesWereExported = true;
+            SetStatus("Zonas exportadas.");
+            return result;
+        }
+
+        private void RunColorExtraction(PdfPlantaCountRunMode runMode, string modeLabel)
+        {
+            if (!_planta.IsDefined || !_descricao.IsDefined)
+            {
+                SetStatus("Define as duas zonas (Planta e Descrição) antes de extrair cores.");
+                return;
+            }
+
+            try
+            {
+                var zoneSw = Stopwatch.StartNew();
+                ExportZones();
+                zoneSw.Stop();
+
+                SetStatus("A extrair cores por " + modeLabel + "...");
+                var countsDoc = PdfPlantaCountService.Run(_outputRoot, runMode);
+                countsDoc.Timing.HostSteps.Insert(0, new PdfPlantaTimingStep
+                {
+                    Id = "export_zones_png",
+                    Label = "Recortar zonas PNG (C#)",
+                    Ms = zoneSw.Elapsed.TotalMilliseconds
+                });
+
+                var timingText = PdfPlantaCountService.FormatTimingBlock(countsDoc.Timing);
+                SetStatus("Concluído (" + modeLabel + "). Ver painel Estado.");
+
+                var message = "Extração por " + modeLabel + " concluída.\n" +
+                              "Contagens (planta):\n" + countsDoc.CountsJsonPath;
+                if (!string.IsNullOrWhiteSpace(timingText))
+                {
+                    message += "\n\n" + timingText;
+                }
+
+                MessageBox.Show(
+                    message,
+                    "Extração concluída",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Falha na extração (" + modeLabel + "): " + ex.Message);
             }
         }
 
