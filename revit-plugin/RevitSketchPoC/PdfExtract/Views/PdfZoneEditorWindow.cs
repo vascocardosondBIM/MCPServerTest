@@ -489,7 +489,7 @@ namespace RevitSketchPoC.PdfExtract.Views
 
         private void OnExtractVectorColors(object sender, RoutedEventArgs e)
         {
-            RunColorExtraction(PdfPlantaCountRunMode.ExportVectorColors, "vetores");
+            RunColorExtraction(PdfPlantaCountRunMode.ExportVectorHybridV4, "vetores");
         }
 
         private void OnExtractPixelColors(object sender, RoutedEventArgs e)

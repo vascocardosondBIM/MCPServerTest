@@ -93,6 +93,7 @@ namespace RevitSketchPoC.PdfExtract.Services
         {
             return runMode switch
             {
+                PdfPlantaCountRunMode.ExportVectorHybridV4 => "vector_hybrid_v4",
                 PdfPlantaCountRunMode.ExportVectorColors => "vector",
                 PdfPlantaCountRunMode.ExportPixelColors => "pixels",
                 PdfPlantaCountRunMode.CountsOnly => "counts_only",
@@ -319,7 +320,9 @@ namespace RevitSketchPoC.PdfExtract.Services
             string countsJsonPath)
         {
             if (bundle.Vector.ExportedCount == 0 && bundle.Vector.Colors.Count == 0 &&
-                bundle.Pixels.ExportedCount == 0 && bundle.Pixels.Colors.Count == 0)
+                bundle.Pixels.ExportedCount == 0 && bundle.Pixels.Colors.Count == 0 &&
+                bundle.RasterEmbedded.ExportedCount == 0 && bundle.RasterEmbedded.Colors.Count == 0 &&
+                bundle.Composed.ExportedCount == 0 && bundle.Composed.Colors.Count == 0)
             {
                 return;
             }
@@ -327,7 +330,43 @@ namespace RevitSketchPoC.PdfExtract.Services
             sb.AppendLine();
             sb.AppendLine("PNG por cor:");
             AppendColorsExportSection(sb, "Vector (elementos PDF)", bundle.Vector, countsJsonPath);
+            AppendColorsExportSection(sb, "Raster embutido (imagens PDF)", bundle.RasterEmbedded, countsJsonPath);
             AppendColorsExportSection(sb, "Pixels (máscara 0,1%–80%)", bundle.Pixels, countsJsonPath);
+            AppendColorsExportSection(sb, "Composed (opcional)", bundle.Composed, countsJsonPath);
+            AppendColorsExportDiagnostics(sb, bundle);
+        }
+
+        private static void AppendColorsExportDiagnostics(StringBuilder sb, PdfPlantaColorsExportBundle bundle)
+        {
+            if (bundle.Diagnostics == null)
+            {
+                return;
+            }
+
+            var d = bundle.Diagnostics;
+            if (string.IsNullOrWhiteSpace(d.Classification) &&
+                d.VectorColorCount <= 0 && d.RasterEmbeddedColorCount <= 0 &&
+                (bundle.ColorSources == null || bundle.ColorSources.Count == 0))
+            {
+                return;
+            }
+
+            sb.AppendLine("  Diagnóstico de fontes:");
+            if (!string.IsNullOrWhiteSpace(d.Classification))
+            {
+                sb.Append("    Classificação: ").AppendLine(d.Classification);
+            }
+            sb.Append("    Cores vector: ").Append(d.VectorColorCount)
+                .Append(" | raster_embedded: ").Append(d.RasterEmbeddedColorCount)
+                .Append(" | mistas: ").Append(d.MixedColorCount)
+                .AppendLine();
+            if (d.EmbeddedImages.MaskPixels > 0 || d.EmbeddedImages.ImagesTotal > 0)
+            {
+                sb.Append("    Imagens embutidas: ").Append(d.EmbeddedImages.ImagesTotal)
+                    .Append(" (rects zona: ").Append(d.EmbeddedImages.ImageRectsIntersectingCrop)
+                    .Append(", área máscara: ").Append((d.EmbeddedImages.MaskAreaRatio * 100).ToString("F2"))
+                    .AppendLine("%)");
+            }
         }
 
         private static void AppendColorsExportSection(
@@ -566,8 +605,15 @@ namespace RevitSketchPoC.PdfExtract.Services
             {
                 return new PdfPlantaColorsExportBundle
                 {
+                    Schema = export["schema"]?.ToString() ?? string.Empty,
+                    SelectedRunMode = export["selected_run_mode"]?.ToString() ?? string.Empty,
+                    ModeProfile = export["mode_profile"]?.ToString() ?? string.Empty,
                     Vector = ParseColorsExportSection(export["vector"] as JObject, "vector_entities"),
-                    Pixels = ParseColorsExportSection(export["pixels"] as JObject, "pixel_mask")
+                    Pixels = ParseColorsExportSection(export["pixels"] as JObject, "pixel_mask"),
+                    RasterEmbedded = ParseColorsExportSection(export["raster_embedded"] as JObject, "raster_embedded_mask"),
+                    Composed = ParseColorsExportSection(export["composed"] as JObject, "composed_optional"),
+                    ColorSources = ParseColorSourceIndex(export["color_sources"] as JArray),
+                    Diagnostics = ParseColorsExportDiagnostics(export["diagnostics"] as JObject)
                 };
             }
 
@@ -597,7 +643,12 @@ namespace RevitSketchPoC.PdfExtract.Services
                         MaskPixels = item["mask_pixels"]?.Value<int>() ?? 0,
                         EntityCount = item["entity_count"]?.Value<int>() ?? 0,
                         AreaRatio = item["area_ratio"]?.Value<double>() ?? 0,
-                        RenderMode = export["render_mode"]?.ToString() ?? renderMode
+                        RenderMode = export["render_mode"]?.ToString() ?? renderMode,
+                        Sources = item["sources"] is JArray srcArr
+                            ? srcArr.Select(t => t?.ToString() ?? string.Empty).Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
+                            : new List<string>(),
+                        DominantSource = item["dominant_source"]?.ToString() ?? string.Empty,
+                        Confidence = item["confidence"]?.Value<double>() ?? 0
                     });
                 }
             }
@@ -609,6 +660,58 @@ namespace RevitSketchPoC.PdfExtract.Services
                 ByColorDir = export["by_color_dir"]?.ToString() ?? string.Empty,
                 ManifestRelativePath = export["manifest"]?.ToString() ?? string.Empty,
                 Colors = entries
+            };
+        }
+
+        private static List<PdfPlantaColorSourceEntry> ParseColorSourceIndex(JArray? arr)
+        {
+            if (arr == null)
+            {
+                return new List<PdfPlantaColorSourceEntry>();
+            }
+
+            return arr
+                .OfType<JObject>()
+                .Select(o => new PdfPlantaColorSourceEntry
+                {
+                    Hex = o["hex"]?.ToString() ?? string.Empty,
+                    Sources = o["sources"] is JArray src
+                        ? src.Select(t => t?.ToString() ?? string.Empty).Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
+                        : new List<string>(),
+                    VectorDrawingCount = o["vector_drawing_count"]?.Value<int>() ?? 0,
+                    RasterMaskPixels = o["raster_mask_pixels"]?.Value<int>() ?? 0,
+                    RasterAreaRatio = o["raster_area_ratio"]?.Value<double>() ?? 0,
+                    DominantSource = o["dominant_source"]?.ToString() ?? string.Empty,
+                    Confidence = o["confidence"]?.Value<double>() ?? 0
+                })
+                .Where(x => !string.IsNullOrWhiteSpace(x.Hex))
+                .ToList();
+        }
+
+        private static PdfPlantaColorExportDiagnostics ParseColorsExportDiagnostics(JObject? diagnostics)
+        {
+            if (diagnostics == null)
+            {
+                return new PdfPlantaColorExportDiagnostics();
+            }
+
+            var embedded = diagnostics["embedded_images"] as JObject;
+            return new PdfPlantaColorExportDiagnostics
+            {
+                Classification = diagnostics["classification"]?.ToString() ?? string.Empty,
+                VectorColorCount = diagnostics["vector_color_count"]?.Value<int>() ?? 0,
+                RasterEmbeddedColorCount = diagnostics["raster_embedded_color_count"]?.Value<int>() ?? 0,
+                MixedColorCount = diagnostics["mixed_color_count"]?.Value<int>() ?? 0,
+                VectorOnlyColorCount = diagnostics["vector_only_color_count"]?.Value<int>() ?? 0,
+                RasterOnlyColorCount = diagnostics["raster_only_color_count"]?.Value<int>() ?? 0,
+                EmbeddedImages = new PdfPlantaEmbeddedImageDiagnostics
+                {
+                    ImagesTotal = embedded?["images_total"]?.Value<int>() ?? 0,
+                    ImageRectsTotal = embedded?["image_rects_total"]?.Value<int>() ?? 0,
+                    ImageRectsIntersectingCrop = embedded?["image_rects_intersecting_crop"]?.Value<int>() ?? 0,
+                    MaskPixels = embedded?["mask_pixels"]?.Value<int>() ?? 0,
+                    MaskAreaRatio = embedded?["mask_area_ratio"]?.Value<double>() ?? 0
+                }
             };
         }
 

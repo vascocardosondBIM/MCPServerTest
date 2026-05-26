@@ -5,6 +5,7 @@ namespace RevitSketchPoC.PdfExtract.Contracts
         Full,
         CountsOnly,
         ExportVectorColors,
+        ExportVectorHybridV4,
         ExportPixelColors
     }
 }

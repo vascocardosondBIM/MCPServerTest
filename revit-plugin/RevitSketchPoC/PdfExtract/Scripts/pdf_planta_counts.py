@@ -83,6 +83,11 @@ COLOR_EXPORT_MERGE_TOLERANCE = 0
 PIXEL_EXPORT_MIN_AREA_RATIO = 0.00002
 PIXEL_EXPORT_MAX_AREA_RATIO = 0.98
 PIXEL_EXPORT_SAMPLE_STEP = 1
+HYBRID_ENABLE_COMPOSED = False
+HYBRID_RASTER_MIN_AREA_RATIO = 0.0002
+HYBRID_RASTER_MAX_EXPORT_COLORS = 6
+HYBRID_RASTER_TARGET_COVERAGE = 0.84
+HYBRID_RASTER_SAMPLE_STEP = 3
 TOPOLOGY_MAX_LINE_PAIRS = 4000
 TOPOLOGY_ENDPOINT_TOLERANCE_PT = 0.35
 TOPOLOGY_MAX_PROXIMITY_LINES = 800
@@ -92,6 +97,8 @@ CONTAINED_BBOX_MARGIN_PT = 0.5
 
 def normalize_run_mode(raw_mode):
     value = str(raw_mode or 'full').strip().lower()
+    if value in ('vector_hybrid_v4', 'vector_hybrid', 'hybrid', 'hybrid_v4'):
+        return 'vector_hybrid_v4'
     if value in ('vector', 'vectors', 'export_vector_colors'):
         return 'vector'
     if value in ('pixel', 'pixels', 'export_pixel_colors'):
@@ -132,6 +139,40 @@ def color_to_rgb(c):
             int(max(0, min(255, round(vals[2] * scale)))),
         ]
     return None
+
+
+def clamp_opacity(value, default=1.0):
+    try:
+        if value is None:
+            return float(default)
+        return max(0.0, min(1.0, float(value)))
+    except Exception:
+        return float(default)
+
+
+def blend_rgb_over_white(rgb, opacity):
+    """Converte cor base + opacidade para a cor aparente sobre fundo branco."""
+    if not rgb:
+        return None
+    op = clamp_opacity(opacity, 1.0)
+    return [
+        int(max(0, min(255, round(rgb[0] * op + 255.0 * (1.0 - op))))),
+        int(max(0, min(255, round(rgb[1] * op + 255.0 * (1.0 - op))))),
+        int(max(0, min(255, round(rgb[2] * op + 255.0 * (1.0 - op))))),
+    ]
+
+
+def drawing_display_rgb(drawing, kind):
+    """Cor aparente (display) para stroke/fill, considerando opacidade."""
+    if kind == 'stroke':
+        base = color_to_rgb(drawing.get('color')) or [0, 0, 0]
+        opacity = drawing.get('stroke_opacity')
+    else:
+        base = color_to_rgb(drawing.get('fill'))
+        if base is None:
+            return None
+        opacity = drawing.get('fill_opacity')
+    return blend_rgb_over_white(base, opacity)
 
 
 def rgb_key_from_style(style, kind):
@@ -412,12 +453,20 @@ def parse_drawings(drawings, run_id):
         width = r(drawing.get('width', 0) or 0)
         dashes = drawing.get('dashes')
         dash_list = list(dashes) if isinstance(dashes, (list, tuple)) else []
-        stroke_c = color_to_rgb(color) or [0, 0, 0]
-        fill_c = color_to_rgb(fill)
+        stroke_raw = color_to_rgb(color) or [0, 0, 0]
+        fill_raw = color_to_rgb(fill)
+        stroke_opacity = clamp_opacity(drawing.get('stroke_opacity'), 1.0)
+        fill_opacity = clamp_opacity(drawing.get('fill_opacity'), 1.0)
+        stroke_c = blend_rgb_over_white(stroke_raw, stroke_opacity)
+        fill_c = blend_rgb_over_white(fill_raw, fill_opacity) if fill_raw else None
         style = {
             'stroke_width_pt': width,
             'stroke_color': stroke_c,
             'fill_color': fill_c,
+            'stroke_raw_color': stroke_raw,
+            'fill_raw_color': fill_raw,
+            'stroke_opacity': stroke_opacity,
+            'fill_opacity': fill_opacity,
             'dash_pattern': [r(x) for x in dash_list],
             'drawing_index': di,
         }
@@ -623,9 +672,8 @@ def render_zone_pixmap_from_preview_norm(page, planta_norm, dpi, dest_path=None)
 
 def color_keys_for_drawing(drawing):
     keys = set()
-    for attr in ('color', 'fill'):
-        c = drawing.get(attr)
-        rgb = color_to_rgb(c)
+    for kind in ('stroke', 'fill'):
+        rgb = drawing_display_rgb(drawing, kind)
         if rgb:
             keys.add('%02X%02X%02X' % tuple(rgb))
     if not keys:
@@ -634,9 +682,15 @@ def color_keys_for_drawing(drawing):
 
 
 def display_matrix(page, dpi):
-    """Mesma transformação que page.get_pixmap(dpi=dpi) (inclui rotação da página)."""
+    """
+    Matriz de exibição para mapear pontos PDF -> pixels do get_pixmap.
+
+    Importante: não aplicar page.rotation_matrix aqui. Para páginas rotacionadas,
+    os pontos vindos de get_drawings() já estão no mesmo referencial usado pelo
+    raster do get_pixmap(dpi=...), e aplicar rotação novamente desloca tudo.
+    """
     zoom = float(dpi) / 72.0
-    return fitz.Matrix(zoom, zoom) * page.rotation_matrix
+    return fitz.Matrix(zoom, zoom)
 
 
 def irects_intersect(a, b):
@@ -760,16 +814,19 @@ def drawing_matches_color(drawing, rep_hex, member_hex_keys, tolerance=COLOR_EXP
     return False
 
 
-def collect_export_vector_color_hex(vector_colors, page_drawings, page, crop_irect, dpi):
+def collect_export_vector_color_hex(
+        vector_colors, page_drawings, page, crop_irect, dpi,
+        include_page_drawings_palette=True):
     hexes = []
     for h in vector_colors.get('all_combined_hex') or []:
         hexes.append(h)
-    for d in page_drawings:
-        if not drawing_intersects_crop(page, d, crop_irect, dpi):
-            continue
-        for hk in color_keys_for_drawing(d):
-            if not is_near_white_hex(hk):
-                hexes.append('#' + hk)
+    if include_page_drawings_palette:
+        for d in page_drawings:
+            if not drawing_intersects_crop(page, d, crop_irect, dpi):
+                continue
+            for hk in color_keys_for_drawing(d):
+                if not is_near_white_hex(hk):
+                    hexes.append('#' + hk)
     return hexes
 
 
@@ -826,7 +883,7 @@ def merge_color_hex_keys(hex_keys, tolerance):
     return groups
 
 
-def build_color_mask_bytes(source_pix, target_rgb, tolerance, bg=(255, 255, 255)):
+def build_color_mask_bytes(source_pix, target_rgb, tolerance, bg=(255, 255, 255), allowed_mask=None):
     tr, tg, tb = target_rgb
     tol_sq = tolerance * tolerance
     w, h, n = source_pix.width, source_pix.height, source_pix.n
@@ -844,6 +901,11 @@ def build_color_mask_bytes(source_pix, target_rgb, tolerance, bg=(255, 255, 255)
             i = (row_off + x) * n
             red, green, blue = src[i], src[i + 1], src[i + 2]
             o = (row_off + x) * 3
+            if allowed_mask is not None and not allowed_mask[row_off + x]:
+                out[o] = br
+                out[o + 1] = bgc
+                out[o + 2] = bb
+                continue
             if rgb_dist_sq(red, green, blue, tr, tg, tb) <= tol_sq:
                 out[o] = red
                 out[o + 1] = green
@@ -855,6 +917,63 @@ def build_color_mask_bytes(source_pix, target_rgb, tolerance, bg=(255, 255, 255)
                 out[o + 2] = bb
 
     return out, matched
+
+
+def build_quantized_color_masks_bytes(source_pix, rep_keys, tolerance, bg=(255, 255, 255), allowed_mask=None):
+    """
+    Constrói máscaras de várias cores em uma única passada pelos pixels.
+
+    Estratégia:
+    - usa a mesma quantização de `scan_pixmap_colors_for_export*`;
+    - evita N passadas completas (uma por cor), que era o maior gargalo.
+    """
+    keys = [k for k in (rep_keys or []) if k]
+    if not keys:
+        return {}, {}
+
+    w, h, n = source_pix.width, source_pix.height, source_pix.n
+    if n < 3:
+        raise ValueError('Pixmap sem RGB')
+
+    br, bgc, bb = bg
+    white = bytearray((br, bgc, bb)) * (w * h)
+    masks = {k: bytearray(white) for k in keys}
+    counts = {k: 0 for k in keys}
+    palette = []
+    for key in keys:
+        try:
+            pr, pg, pb = hex_to_rgb(key)
+            palette.append((key, pr, pg, pb))
+        except Exception:
+            continue
+    if not palette:
+        return {}, {}
+    tol_sq = tolerance * tolerance
+
+    src = source_pix.samples
+    for y in range(h):
+        row_off = y * w
+        for x in range(w):
+            p = row_off + x
+            if allowed_mask is not None and not allowed_mask[p]:
+                continue
+            i = p * n
+            red, green, blue = src[i], src[i + 1], src[i + 2]
+            rep = None
+            for key, pr, pg, pb in palette:
+                if rgb_dist_sq(red, green, blue, pr, pg, pb) <= tol_sq:
+                    rep = key
+                    break
+            if rep is None:
+                continue
+            o = p * 3
+            out = masks[rep]
+            out[o] = red
+            out[o + 1] = green
+            out[o + 2] = blue
+            counts[rep] += 1
+
+    return masks, counts
 
 
 def save_color_mask_png(source_pix, mask_bytes, dest_path):
@@ -1078,6 +1197,8 @@ def render_drawings_for_color_png(
     for d in selected:
         stroke = color_to_rgb(d.get('color')) or [0, 0, 0]
         fill = color_to_rgb(d.get('fill'))
+        stroke_opacity = clamp_opacity(d.get('stroke_opacity'), 1.0)
+        fill_opacity = clamp_opacity(d.get('fill_opacity'), 1.0)
         width = max(0.1, float(d.get('width') or 0.5))
         sh = out_page.new_shape()
         has_path = False
@@ -1107,15 +1228,16 @@ def render_drawings_for_color_png(
                     has_path = True
         if not has_path:
             continue
+        finish_kwargs = {
+            'color': _fitz_rgb01(stroke),
+            'width': width,
+            'closePath': bool(fill),
+            'stroke_opacity': stroke_opacity,
+        }
         if fill:
-            sh.finish(
-                color=_fitz_rgb01(stroke),
-                fill=_fitz_rgb01(fill),
-                width=width,
-                closePath=True,
-            )
-        else:
-            sh.finish(color=_fitz_rgb01(stroke), width=width, closePath=False)
+            finish_kwargs['fill'] = _fitz_rgb01(fill)
+            finish_kwargs['fill_opacity'] = fill_opacity
+        sh.finish(**finish_kwargs)
         sh.commit()
 
     pix = out_page.get_pixmap(dpi=dpi, alpha=False)
@@ -1142,28 +1264,42 @@ def render_raw_entities_for_color_png(page, crop_irect, dpi, bundle, out_path):
 
     for ln in bundle['lines']:
         style = ln.get('style') or {}
-        stroke = style.get('stroke_color') or [0, 0, 0]
+        stroke = style.get('stroke_raw_color') or style.get('stroke_color') or [0, 0, 0]
+        stroke_opacity = clamp_opacity(style.get('stroke_opacity'), 1.0)
         width = max(0.1, float(style.get('stroke_width_pt') or 0.5))
         sh = out_page.new_shape()
         sh.draw_line(lpt_dict(ln['from']), lpt_dict(ln['to']))
-        sh.finish(color=_fitz_rgb01(stroke), width=width, closePath=False)
+        sh.finish(
+            color=_fitz_rgb01(stroke),
+            width=width,
+            closePath=False,
+            stroke_opacity=stroke_opacity,
+        )
         sh.commit()
 
     for bz in bundle['beziers']:
         style = bz.get('style') or {}
-        stroke = style.get('stroke_color') or [0, 0, 0]
+        stroke = style.get('stroke_raw_color') or style.get('stroke_color') or [0, 0, 0]
+        stroke_opacity = clamp_opacity(style.get('stroke_opacity'), 1.0)
         width = max(0.1, float(style.get('stroke_width_pt') or 0.5))
         sh = out_page.new_shape()
         sh.draw_bezier(
             lpt_dict(bz['p1']), lpt_dict(bz['p2']),
             lpt_dict(bz['p3']), lpt_dict(bz['p4']))
-        sh.finish(color=_fitz_rgb01(stroke), width=width, closePath=False)
+        sh.finish(
+            color=_fitz_rgb01(stroke),
+            width=width,
+            closePath=False,
+            stroke_opacity=stroke_opacity,
+        )
         sh.commit()
 
     for rc in bundle['rectangles']:
         style = rc.get('style') or {}
-        stroke = style.get('stroke_color') or [0, 0, 0]
-        fill = style.get('fill_color')
+        stroke = style.get('stroke_raw_color') or style.get('stroke_color') or [0, 0, 0]
+        fill = style.get('fill_raw_color') or style.get('fill_color')
+        stroke_opacity = clamp_opacity(style.get('stroke_opacity'), 1.0)
+        fill_opacity = clamp_opacity(style.get('fill_opacity'), 1.0)
         bb = rc['bbox_pt']
         p0 = lpt_dict({'x': bb[0], 'y': bb[1]})
         p1 = lpt_dict({'x': bb[2], 'y': bb[3]})
@@ -1171,15 +1307,29 @@ def render_raw_entities_for_color_png(page, crop_irect, dpi, bundle, out_path):
         sh = out_page.new_shape()
         sh.draw_rect(rect)
         if fill:
-            sh.finish(color=_fitz_rgb01(stroke), fill=_fitz_rgb01(fill), width=0.1, closePath=True)
+            sh.finish(
+                color=_fitz_rgb01(stroke),
+                fill=_fitz_rgb01(fill),
+                width=0.1,
+                closePath=True,
+                stroke_opacity=stroke_opacity,
+                fill_opacity=fill_opacity,
+            )
         else:
-            sh.finish(color=_fitz_rgb01(stroke), width=0.1, closePath=True)
+            sh.finish(
+                color=_fitz_rgb01(stroke),
+                width=0.1,
+                closePath=True,
+                stroke_opacity=stroke_opacity,
+            )
         sh.commit()
 
     for qd in bundle['quads']:
         style = qd.get('style') or {}
-        stroke = style.get('stroke_color') or [0, 0, 0]
-        fill = style.get('fill_color')
+        stroke = style.get('stroke_raw_color') or style.get('stroke_color') or [0, 0, 0]
+        fill = style.get('fill_raw_color') or style.get('fill_color')
+        stroke_opacity = clamp_opacity(style.get('stroke_opacity'), 1.0)
+        fill_opacity = clamp_opacity(style.get('fill_opacity'), 1.0)
         pts = qd.get('points') or []
         if len(pts) < 4:
             continue
@@ -1187,9 +1337,21 @@ def render_raw_entities_for_color_png(page, crop_irect, dpi, bundle, out_path):
         sh = out_page.new_shape()
         sh.draw_quad(fitz.Quad(lpts[0], lpts[1], lpts[2], lpts[3]))
         if fill:
-            sh.finish(color=_fitz_rgb01(stroke), fill=_fitz_rgb01(fill), width=0.1, closePath=True)
+            sh.finish(
+                color=_fitz_rgb01(stroke),
+                fill=_fitz_rgb01(fill),
+                width=0.1,
+                closePath=True,
+                stroke_opacity=stroke_opacity,
+                fill_opacity=fill_opacity,
+            )
         else:
-            sh.finish(color=_fitz_rgb01(stroke), width=0.1, closePath=True)
+            sh.finish(
+                color=_fitz_rgb01(stroke),
+                width=0.1,
+                closePath=True,
+                stroke_opacity=stroke_opacity,
+            )
         sh.commit()
 
     for h in bundle['hatches']:
@@ -1358,7 +1520,7 @@ def _write_color_manifest(manifest, by_dir, rel_subdir):
 def export_planta_by_color_vector(
         vector_colors, page, page_drawings, crop_irect, dpi,
         raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
-        planta_dir, timing_ms_out=None):
+        planta_dir, timing_ms_out=None, include_page_drawings_palette=True, max_color_groups=None):
     """by_color_vector/{RRGGBB}/page.png — replay drawings, crop = preview norm."""
     rel_subdir = 'zones/planta/by_color_vector'
     by_dir = os.path.join(planta_dir, 'by_color_vector')
@@ -1386,8 +1548,11 @@ def export_planta_by_color_vector(
             raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches))
 
     vector_hex = collect_export_vector_color_hex(
-        vector_colors, page_drawings, page, crop_irect, dpi)
+        vector_colors, page_drawings, page, crop_irect, dpi,
+        include_page_drawings_palette=include_page_drawings_palette)
     color_groups = export_color_groups_for_export(vector_hex)
+    if max_color_groups is not None:
+        color_groups = color_groups[:max(1, int(max_color_groups))]
 
     for group in color_groups:
         hex_key = group['rep']
@@ -1441,6 +1606,118 @@ def export_planta_by_color_vector(
         timing_ms_out['total'] = loop_ms
         timing_ms_out['render_pngs'] = render_ms
     return _write_color_manifest(manifest, by_dir, rel_subdir)
+
+
+def build_embedded_image_mask(page, crop_irect, dpi):
+    """Máscara binária (zona local) apenas onde há imagens embutidas no PDF."""
+    w = max(1, int(crop_irect.width))
+    h = max(1, int(crop_irect.height))
+    mask = bytearray(w * h)
+    mat = display_matrix(page, dpi)
+    image_total = 0
+    image_rects_total = 0
+    image_rects_intersect = 0
+    xrefs_seen = set()
+
+    for info in page.get_images(full=True) or []:
+        if not info:
+            continue
+        xref = int(info[0])
+        if xref in xrefs_seen:
+            continue
+        xrefs_seen.add(xref)
+        image_total += 1
+        try:
+            rects = page.get_image_rects(xref) or []
+        except Exception:
+            rects = []
+        image_rects_total += len(rects)
+        for rect in rects:
+            disp = pdf_rect_to_display_irect(rect, mat)
+            hit = disp & crop_irect
+            if hit.is_empty:
+                continue
+            image_rects_intersect += 1
+            x0 = max(0, int(hit.x0 - crop_irect.x0))
+            y0 = max(0, int(hit.y0 - crop_irect.y0))
+            x1 = min(w, int(hit.x1 - crop_irect.x0))
+            y1 = min(h, int(hit.y1 - crop_irect.y0))
+            if x1 <= x0 or y1 <= y0:
+                continue
+            span = x1 - x0
+            row_fill = b'\x01' * span
+            for y in range(y0, y1):
+                off = y * w + x0
+                mask[off:off + span] = row_fill
+
+    mask_pixels = sum(mask)
+    return mask, {
+        'images_total': image_total,
+        'image_rects_total': image_rects_total,
+        'image_rects_intersecting_crop': image_rects_intersect,
+        'mask_pixels': int(mask_pixels),
+        'mask_area_ratio': r(mask_pixels / float(w * h)) if w * h > 0 else 0.0,
+    }
+
+
+def scan_pixmap_colors_for_export_masked(
+        source_pix, allowed_mask, tolerance=COLOR_EXPORT_PIXEL_TOLERANCE, step_override=None):
+    """Varredura de cores apenas em pixels permitidos pela máscara."""
+    if source_pix is None:
+        return []
+
+    w, h, n = int(source_pix.width), int(source_pix.height), int(source_pix.n)
+    if n < 3 or w < 1 or h < 1:
+        return []
+    if allowed_mask is None or len(allowed_mask) != (w * h):
+        return []
+
+    tol_sq = tolerance * tolerance
+    clusters = []
+    step = max(1, int(step_override or PIXEL_EXPORT_SAMPLE_STEP))
+    samples = source_pix.samples
+    total_cells = 0
+
+    def assign(red, green, blue):
+        for idx, cluster in enumerate(clusters):
+            cr, cg, cb, count = cluster
+            if rgb_dist_sq(red, green, blue, cr, cg, cb) <= tol_sq:
+                count += 1
+                nr = (cr * (count - 1) + red) // count
+                ng = (cg * (count - 1) + green) // count
+                nb = (cb * (count - 1) + blue) // count
+                clusters[idx] = [nr, ng, nb, count]
+                return
+        if len(clusters) < MAX_EXPORT_COLOR_GROUPS * 4:
+            clusters.append([red, green, blue, 1])
+
+    for y in range(0, h, step):
+        for x in range(0, w, step):
+            mask_i = y * w + x
+            if not allowed_mask[mask_i]:
+                continue
+            total_cells += 1
+            idx = (y * w + x) * n
+            if idx + 2 >= len(samples):
+                continue
+            red, green, blue = samples[idx], samples[idx + 1], samples[idx + 2]
+            if is_export_background_pixel((red, green, blue)):
+                continue
+            assign(red, green, blue)
+
+    if total_cells < 1:
+        return []
+
+    out = []
+    for cr, cg, cb, cnt in sorted(clusters, key=lambda c: -c[3]):
+        area_ratio = cnt / float(total_cells)
+        out.append({
+            'hex': '#%02X%02X%02X' % (cr, cg, cb),
+            'rep': '%02X%02X%02X' % (cr, cg, cb),
+            'sample_count': cnt,
+            'area_ratio': r(area_ratio),
+        })
+    return out
 
 
 def scan_pixmap_colors_for_export(source_pix, tolerance=COLOR_EXPORT_PIXEL_TOLERANCE):
@@ -1497,6 +1774,71 @@ def scan_pixmap_colors_for_export(source_pix, tolerance=COLOR_EXPORT_PIXEL_TOLER
     return out
 
 
+def merge_color_candidates_by_rep(items):
+    merged = {}
+    for item in items or []:
+        rep = (item.get('rep') or '').upper()
+        if not rep:
+            continue
+        target = merged.setdefault(rep, {
+            'hex': '#' + rep,
+            'rep': rep,
+            'sample_count': 0,
+            'area_ratio': 0.0,
+        })
+        target['sample_count'] += int(item.get('sample_count') or 0)
+        target['area_ratio'] += float(item.get('area_ratio') or 0.0)
+    out = list(merged.values())
+    out.sort(key=lambda it: (-it['sample_count'], it['rep']))
+    for it in out:
+        it['area_ratio'] = r(it['area_ratio'])
+    return out
+
+
+def select_raster_embedded_export_candidates(
+        merged_candidates,
+        min_area_ratio=HYBRID_RASTER_MIN_AREA_RATIO,
+        max_export_colors=HYBRID_RASTER_MAX_EXPORT_COLORS,
+        target_coverage=HYBRID_RASTER_TARGET_COVERAGE):
+    """
+    Seleciona subconjunto relevante para gerar PNGs no raster_embedded.
+
+    Mantém melhor custo/benefício:
+    - prioriza cores com mais amostras;
+    - limita cardinalidade de export;
+    - para após cobrir % alvo de área útil.
+    """
+    keep = []
+    skip = []
+    area_acc = 0.0
+    for item in merged_candidates or []:
+        area = float(item.get('area_ratio') or 0.0)
+        if area < float(min_area_ratio):
+            skip.append({
+                'hex': item.get('hex', ''),
+                'area_ratio': r(area),
+                'reason': 'below_hybrid_min_area_ratio',
+            })
+            continue
+        if len(keep) >= int(max_export_colors):
+            skip.append({
+                'hex': item.get('hex', ''),
+                'area_ratio': r(area),
+                'reason': 'performance_budget_max_colors',
+            })
+            continue
+        if area_acc >= float(target_coverage):
+            skip.append({
+                'hex': item.get('hex', ''),
+                'area_ratio': r(area),
+                'reason': 'performance_budget_target_coverage',
+            })
+            continue
+        keep.append(item)
+        area_acc += area
+    return keep, skip
+
+
 def export_planta_by_color_pixels(zone_pix, zone_render_path, planta_dir, timing_ms_out=None):
     """by_color_pixels/{RRGGBB}/page.png — máscara no render PDF 300 DPI da zona."""
     rel_subdir = 'zones/planta/by_color_pixels'
@@ -1521,7 +1863,7 @@ def export_planta_by_color_pixels(zone_pix, zone_render_path, planta_dir, timing
         return _write_color_manifest(manifest, by_dir, rel_subdir)
 
     t0 = time.perf_counter()
-    pixel_colors = scan_pixmap_colors_for_export(zone_pix)
+    pixel_colors = merge_color_candidates_by_rep(scan_pixmap_colors_for_export(zone_pix))
     scan_ms = (time.perf_counter() - t0) * 1000.0
 
     mask_ms = 0.0
@@ -1590,6 +1932,237 @@ def export_planta_by_color_pixels(zone_pix, zone_render_path, planta_dir, timing
     return _write_color_manifest(manifest, by_dir, rel_subdir)
 
 
+def export_planta_by_color_raster_embedded(zone_pix, page, crop_irect, planta_dir, dpi, timing_ms_out=None):
+    """by_color_raster_embedded: cores visuais apenas de imagens embutidas no PDF na zona."""
+    rel_subdir = 'zones/planta/by_color_raster_embedded'
+    by_dir = os.path.join(planta_dir, 'by_color_raster_embedded')
+    os.makedirs(by_dir, exist_ok=True)
+    manifest = {
+        'schema': 'pdf_extract.planta_by_color_raster_embedded.v4',
+        'render_mode': 'embedded_image_mask_crop',
+        'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
+        'dpi': dpi,
+        'crop_irect': [crop_irect.x0, crop_irect.y0, crop_irect.x1, crop_irect.y1],
+        'coordinate_space': 'preview_image_normalized',
+        'tolerance_rgb': COLOR_EXPORT_PIXEL_TOLERANCE,
+        'min_area_ratio': HYBRID_RASTER_MIN_AREA_RATIO,
+        'max_area_ratio': PIXEL_EXPORT_MAX_AREA_RATIO,
+        'max_export_colors': HYBRID_RASTER_MAX_EXPORT_COLORS,
+        'target_coverage': HYBRID_RASTER_TARGET_COVERAGE,
+        'sample_step': HYBRID_RASTER_SAMPLE_STEP,
+        'colors': [],
+        'skipped_colors': [],
+    }
+
+    if zone_pix is None:
+        manifest['note'] = 'render da zona em falta — fluxo raster_embedded ignorado'
+        return _write_color_manifest(manifest, by_dir, rel_subdir)
+
+    t_mask = time.perf_counter()
+    image_mask, image_meta = build_embedded_image_mask(page, crop_irect, dpi)
+    mask_ms = (time.perf_counter() - t_mask) * 1000.0
+    manifest['embedded_images'] = dict(image_meta)
+    if image_meta.get('mask_pixels', 0) < MIN_MASK_PIXELS:
+        manifest['note'] = 'zona sem imagens embutidas relevantes'
+        manifest['timing_ms'] = {
+            'total': r(mask_ms),
+            'build_image_mask': r(mask_ms),
+            'scan_colors': 0.0,
+            'build_masks': 0.0,
+            'color_count': 0,
+        }
+        if timing_ms_out is not None:
+            timing_ms_out['total'] = mask_ms
+            timing_ms_out['build_image_mask'] = mask_ms
+            timing_ms_out['scan_colors'] = 0.0
+            timing_ms_out['build_masks'] = 0.0
+        return _write_color_manifest(manifest, by_dir, rel_subdir)
+
+    t_scan = time.perf_counter()
+    pixel_colors_all = merge_color_candidates_by_rep(
+        scan_pixmap_colors_for_export_masked(
+            zone_pix, image_mask, step_override=HYBRID_RASTER_SAMPLE_STEP))
+    pixel_colors, perf_skipped = select_raster_embedded_export_candidates(
+        pixel_colors_all,
+        min_area_ratio=HYBRID_RASTER_MIN_AREA_RATIO,
+        max_export_colors=HYBRID_RASTER_MAX_EXPORT_COLORS,
+        target_coverage=HYBRID_RASTER_TARGET_COVERAGE)
+    scan_ms = (time.perf_counter() - t_scan) * 1000.0
+    manifest['skipped_colors'].extend(perf_skipped)
+    manifest['candidate_stats'] = {
+        'total_candidates': len(pixel_colors_all),
+        'selected_for_masks': len(pixel_colors),
+        'skipped_for_performance': len(perf_skipped),
+    }
+
+    mask_build_ms = 0.0
+    eligible_items = []
+    for item in pixel_colors:
+        hex_key = item['rep']
+        area_ratio = float(item['area_ratio'])
+        if is_near_white_hex(hex_key):
+            manifest['skipped_colors'].append({
+                'hex': item['hex'],
+                'area_ratio': area_ratio,
+                'reason': 'near_white',
+            })
+            continue
+        if area_ratio <= HYBRID_RASTER_MIN_AREA_RATIO:
+            manifest['skipped_colors'].append({
+                'hex': item['hex'],
+                'area_ratio': area_ratio,
+                'reason': 'below_min_area_ratio',
+            })
+            continue
+        if area_ratio >= PIXEL_EXPORT_MAX_AREA_RATIO:
+            manifest['skipped_colors'].append({
+                'hex': item['hex'],
+                'area_ratio': area_ratio,
+                'reason': 'above_max_area_ratio',
+            })
+            continue
+        eligible_items.append(item)
+
+    t_color = time.perf_counter()
+    batch_masks, batch_counts = build_quantized_color_masks_bytes(
+        zone_pix,
+        [it.get('rep') for it in eligible_items],
+        COLOR_EXPORT_PIXEL_TOLERANCE,
+        allowed_mask=image_mask)
+    mask_build_ms += (time.perf_counter() - t_color) * 1000.0
+
+    for item in eligible_items:
+        hex_key = item['rep']
+        area_ratio = float(item['area_ratio'])
+        mask_bytes = batch_masks.get(hex_key)
+        mask_pixels = int(batch_counts.get(hex_key, 0))
+        if mask_pixels < MIN_MASK_PIXELS:
+            manifest['skipped_colors'].append({
+                'hex': item['hex'],
+                'area_ratio': area_ratio,
+                'reason': 'insufficient_mask_pixels',
+                'mask_pixels': mask_pixels,
+            })
+            continue
+
+        color_dir = os.path.join(by_dir, hex_key)
+        png_path = os.path.join(color_dir, 'page.png')
+        if mask_bytes is None:
+            continue
+        save_color_mask_png(zone_pix, mask_bytes, png_path)
+        manifest['colors'].append({
+            'hex': item['hex'],
+            'area_ratio': area_ratio,
+            'sample_count': item['sample_count'],
+            'mask_pixels': mask_pixels,
+            'png': rel_subdir + '/' + hex_key + '/page.png',
+        })
+
+    total_ms = mask_ms + scan_ms + mask_build_ms
+    manifest['timing_ms'] = {
+        'total': r(total_ms),
+        'build_image_mask': r(mask_ms),
+        'scan_colors': r(scan_ms),
+        'build_masks': r(mask_build_ms),
+        'color_count': len(manifest['colors']),
+    }
+    if timing_ms_out is not None:
+        timing_ms_out['total'] = total_ms
+        timing_ms_out['build_image_mask'] = mask_ms
+        timing_ms_out['scan_colors'] = scan_ms
+        timing_ms_out['build_masks'] = mask_build_ms
+    return _write_color_manifest(manifest, by_dir, rel_subdir)
+
+
+def build_color_sources_index(vector_manifest, raster_embedded_manifest):
+    index = {}
+    for item in vector_manifest.get('colors') or []:
+        hexv = (item.get('hex') or '').upper()
+        if not hexv:
+            continue
+        entry = index.setdefault(hexv, {
+            'hex': hexv,
+            'sources': [],
+            'vector_drawing_count': 0,
+            'raster_mask_pixels': 0,
+            'raster_area_ratio': 0.0,
+            'dominant_source': '',
+            'confidence': 0.0,
+        })
+        entry['sources'].append('vector')
+        entry['vector_drawing_count'] += int(item.get('drawing_count', 0))
+    for item in raster_embedded_manifest.get('colors') or []:
+        hexv = (item.get('hex') or '').upper()
+        if not hexv:
+            continue
+        entry = index.setdefault(hexv, {
+            'hex': hexv,
+            'sources': [],
+            'vector_drawing_count': 0,
+            'raster_mask_pixels': 0,
+            'raster_area_ratio': 0.0,
+            'dominant_source': '',
+            'confidence': 0.0,
+        })
+        entry['sources'].append('raster_embedded')
+        entry['raster_mask_pixels'] += int(item.get('mask_pixels', 0))
+        entry['raster_area_ratio'] = max(
+            float(entry['raster_area_ratio']),
+            float(item.get('area_ratio', 0.0)))
+    out = []
+    for _, entry in index.items():
+        sources = sorted(set(entry['sources']))
+        entry['sources'] = sources
+        if len(sources) > 1:
+            entry['dominant_source'] = 'mixed'
+            entry['confidence'] = 0.65
+        elif sources and sources[0] == 'vector':
+            entry['dominant_source'] = 'vector'
+            entry['confidence'] = 0.95
+        elif sources:
+            entry['dominant_source'] = 'raster_embedded'
+            entry['confidence'] = 0.9
+        else:
+            entry['dominant_source'] = 'unknown'
+            entry['confidence'] = 0.0
+        entry['raster_area_ratio'] = r(entry['raster_area_ratio'])
+        entry['confidence'] = r(entry['confidence'])
+        out.append(entry)
+    out.sort(key=lambda it: (it['hex']))
+    return out
+
+
+def build_hybrid_diagnostics(vector_manifest, raster_embedded_manifest, color_sources):
+    vector_colors = len(vector_manifest.get('colors') or [])
+    raster_colors = len(raster_embedded_manifest.get('colors') or [])
+    mixed_colors = sum(1 for c in color_sources if c.get('dominant_source') == 'mixed')
+    vector_only = sum(1 for c in color_sources if c.get('dominant_source') == 'vector')
+    raster_only = sum(1 for c in color_sources if c.get('dominant_source') == 'raster_embedded')
+    embedded_meta = raster_embedded_manifest.get('embedded_images') or {}
+    image_ratio = float(embedded_meta.get('mask_area_ratio') or 0.0)
+
+    if raster_colors <= 0 and image_ratio <= 0:
+        classification = 'vector_pure'
+    elif raster_colors > vector_colors:
+        classification = 'mixed_raster_dominant'
+    elif raster_colors > 0 and image_ratio >= 0.2:
+        classification = 'mixed_raster_dominant'
+    elif raster_colors > 0:
+        classification = 'vector_dominant'
+    else:
+        classification = 'vector_pure'
+
+    return {
+        'classification': classification,
+        'vector_color_count': vector_colors,
+        'raster_embedded_color_count': raster_colors,
+        'mixed_color_count': mixed_colors,
+        'vector_only_color_count': vector_only,
+        'raster_only_color_count': raster_only,
+        'embedded_images': embedded_meta,
+    }
+
+
 def export_planta_colors_bundle(
         zone_pix, zone_render_path, zone_render_meta, vector_colors, page, page_drawings,
         raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
@@ -1600,9 +2173,11 @@ def export_planta_colors_bundle(
     crop_irect = fitz.IRect(int(crop[0]), int(crop[1]), int(crop[2]), int(crop[3]))
     vec_timing = {}
     px_timing = {}
+    ras_timing = {}
     run_mode = normalize_run_mode(run_mode)
-    run_vector = run_mode in ('full', 'vector')
+    run_vector = run_mode in ('full', 'vector', 'vector_hybrid_v4')
     run_pixels = run_mode in ('full', 'pixels')
+    run_raster_embedded = run_mode in ('vector_hybrid_v4',)
 
     vector_manifest = {
         'schema': 'pdf_extract.planta_by_color_vector.v3',
@@ -1622,22 +2197,69 @@ def export_planta_colors_bundle(
         'note': 'fluxo pixel não executado neste run_mode',
         'selected_run_mode': run_mode,
     }
+    raster_embedded_manifest = {
+        'schema': 'pdf_extract.planta_by_color_raster_embedded.v4',
+        'render_mode': 'skipped',
+        'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
+        'colors': [],
+        'skipped_colors': [],
+        'note': 'fluxo raster_embedded não executado neste run_mode',
+        'selected_run_mode': run_mode,
+    }
+    composed_manifest = {
+        'schema': 'pdf_extract.planta_by_color_composed.v4',
+        'render_mode': 'skipped',
+        'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
+        'colors': [],
+        'skipped_colors': [],
+        'note': 'fluxo composed desativado',
+        'selected_run_mode': run_mode,
+    }
 
     if run_vector:
         vector_manifest = export_planta_by_color_vector(
             vector_colors, page, page_drawings, crop_irect, dpi,
             raw_lines, raw_beziers, raw_rects, raw_quads, raw_polylines, raw_hatches,
-            planta_dir, vec_timing)
+            planta_dir, vec_timing,
+            include_page_drawings_palette=(run_mode != 'vector_hybrid_v4'),
+            max_color_groups=(24 if run_mode == 'vector_hybrid_v4' else None))
     if run_pixels:
         pixels_manifest = export_planta_by_color_pixels(
             zone_pix, zone_render_path, planta_dir, px_timing)
+    if run_raster_embedded:
+        raster_embedded_manifest = export_planta_by_color_raster_embedded(
+            zone_pix, page, crop_irect, planta_dir, dpi, ras_timing)
+
+    color_sources = build_color_sources_index(vector_manifest, raster_embedded_manifest)
+    diagnostics = build_hybrid_diagnostics(vector_manifest, raster_embedded_manifest, color_sources)
+
+    if run_raster_embedded and not HYBRID_ENABLE_COMPOSED:
+        composed_manifest['note'] = 'composição opcional desativada por configuração'
+        composed_manifest['selected_run_mode'] = run_mode
 
     return {
+        'schema': 'pdf_extract.planta_colors_export.v4',
+        'selected_run_mode': run_mode,
+        'mode_profile': 'hybrid_v4' if run_mode == 'vector_hybrid_v4' else 'legacy_v3',
         'vector': vector_manifest,
         'pixels': pixels_manifest,
+        'raster_embedded': raster_embedded_manifest,
+        'composed': composed_manifest,
+        'color_sources': color_sources,
+        'diagnostics': diagnostics,
+        'compat': {
+            'v3_aliases': {
+                'vector_manifest': vector_manifest.get('manifest', ''),
+                'pixels_manifest': pixels_manifest.get('manifest', ''),
+            }
+        },
         'timing_ms': {
             'vector_total': r(vec_timing.get('total', 0)),
             'vector_render_pngs': r(vec_timing.get('render_pngs', 0)),
+            'raster_embedded_total': r(ras_timing.get('total', 0)),
+            'raster_embedded_build_image_mask': r(ras_timing.get('build_image_mask', 0)),
+            'raster_embedded_scan_colors': r(ras_timing.get('scan_colors', 0)),
+            'raster_embedded_build_masks': r(ras_timing.get('build_masks', 0)),
             'pixels_total': r(px_timing.get('total', 0)),
             'pixels_scan_colors': r(px_timing.get('scan_colors', 0)),
             'pixels_build_masks': r(px_timing.get('build_masks', 0)),
@@ -1974,6 +2596,18 @@ def main():
             '  ↳ vector: redesenho PNGs',
             exp_tm.get('vector_render_pngs', 0))
         timer.add(
+            'export_color_raster_embedded_mask',
+            '  ↳ raster_embedded: máscara de imagens',
+            exp_tm.get('raster_embedded_build_image_mask', 0))
+        timer.add(
+            'export_color_raster_embedded_scan',
+            '  ↳ raster_embedded: varredura de cores',
+            exp_tm.get('raster_embedded_scan_colors', 0))
+        timer.add(
+            'export_color_raster_embedded_masks',
+            '  ↳ raster_embedded: criar máscaras PNG',
+            exp_tm.get('raster_embedded_build_masks', 0))
+        timer.add(
             'export_color_pixels_scan',
             '  ↳ pixels: varredura de cores',
             exp_tm.get('pixels_scan_colors', 0))
@@ -2009,8 +2643,9 @@ def main():
     )
     text_total = counts['words'] + counts['text_blocks'] + counts['text_spans']
 
+    out_schema = 'pdf_extract.planta_counts.v4' if run_mode == 'vector_hybrid_v4' else 'pdf_extract.planta_counts.v3'
     out = {
-        'schema': 'pdf_extract.planta_counts.v3',
+        'schema': out_schema,
         'generated_at_utc': datetime.datetime.utcnow().isoformat() + 'Z',
         'source_pdf': pdf_path,
         'output_root': output_root,

@@ -87,6 +87,9 @@ namespace RevitSketchPoC.PdfExtract.Contracts
         public int EntityCount { get; set; }
         public double AreaRatio { get; set; }
         public string RenderMode { get; set; } = string.Empty;
+        public List<string> Sources { get; set; } = new List<string>();
+        public string DominantSource { get; set; } = string.Empty;
+        public double Confidence { get; set; }
     }
 
     public sealed class PdfPlantaColorExportSummary
@@ -100,8 +103,46 @@ namespace RevitSketchPoC.PdfExtract.Contracts
 
     public sealed class PdfPlantaColorsExportBundle
     {
+        public string Schema { get; set; } = string.Empty;
+        public string SelectedRunMode { get; set; } = string.Empty;
+        public string ModeProfile { get; set; } = string.Empty;
         public PdfPlantaColorExportSummary Vector { get; set; } = new PdfPlantaColorExportSummary();
         public PdfPlantaColorExportSummary Pixels { get; set; } = new PdfPlantaColorExportSummary();
+        public PdfPlantaColorExportSummary RasterEmbedded { get; set; } = new PdfPlantaColorExportSummary();
+        public PdfPlantaColorExportSummary Composed { get; set; } = new PdfPlantaColorExportSummary();
+        public List<PdfPlantaColorSourceEntry> ColorSources { get; set; } = new List<PdfPlantaColorSourceEntry>();
+        public PdfPlantaColorExportDiagnostics Diagnostics { get; set; } = new PdfPlantaColorExportDiagnostics();
+    }
+
+    public sealed class PdfPlantaColorSourceEntry
+    {
+        public string Hex { get; set; } = string.Empty;
+        public List<string> Sources { get; set; } = new List<string>();
+        public int VectorDrawingCount { get; set; }
+        public int RasterMaskPixels { get; set; }
+        public double RasterAreaRatio { get; set; }
+        public string DominantSource { get; set; } = string.Empty;
+        public double Confidence { get; set; }
+    }
+
+    public sealed class PdfPlantaColorExportDiagnostics
+    {
+        public string Classification { get; set; } = string.Empty;
+        public int VectorColorCount { get; set; }
+        public int RasterEmbeddedColorCount { get; set; }
+        public int MixedColorCount { get; set; }
+        public int VectorOnlyColorCount { get; set; }
+        public int RasterOnlyColorCount { get; set; }
+        public PdfPlantaEmbeddedImageDiagnostics EmbeddedImages { get; set; } = new PdfPlantaEmbeddedImageDiagnostics();
+    }
+
+    public sealed class PdfPlantaEmbeddedImageDiagnostics
+    {
+        public int ImagesTotal { get; set; }
+        public int ImageRectsTotal { get; set; }
+        public int ImageRectsIntersectingCrop { get; set; }
+        public int MaskPixels { get; set; }
+        public double MaskAreaRatio { get; set; }
     }
 
     public sealed class PdfPlantaTimingStep
