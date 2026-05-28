@@ -36,6 +36,7 @@
     <Page Remove="Chat\Views\LlmChatWindow.xaml" />
     <Page Remove="Phase1_VectorExtraction\Views\Phase1VectorExtractionWindow.xaml" />
     <Page Remove="PdfExtract\Views\PdfExtractWindow.xaml" />
+    <Page Remove="PdfPlantaLlm\Views\PdfPlantaLlmWindow.xaml" />
     <EmbeddedResource Include="Sketch\Views\SketchUploadWindow.xaml">
       <LogicalName>RevitSketchPoC.Sketch.Views.SketchUploadWindow.xaml</LogicalName>
     </EmbeddedResource>
@@ -47,6 +48,9 @@
     </EmbeddedResource>
     <EmbeddedResource Include="PdfExtract\Views\PdfExtractWindow.xaml">
       <LogicalName>RevitSketchPoC.PdfExtract.Views.PdfExtractWindow.xaml</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="PdfPlantaLlm\Views\PdfPlantaLlmWindow.xaml">
+      <LogicalName>RevitSketchPoC.PdfPlantaLlm.Views.PdfPlantaLlmWindow.xaml</LogicalName>
     </EmbeddedResource>
     <EmbeddedResource Include="PdfExtract\Scripts\pdf_extract_preview.py">
       <LogicalName>RevitSketchPoC.PdfExtract.Scripts.pdf_extract_preview.py</LogicalName>

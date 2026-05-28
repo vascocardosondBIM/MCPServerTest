@@ -3,6 +3,7 @@ using RevitSketchPoC.PdfExtract.Configuration;
 using RevitSketchPoC.PdfExtract.Contracts;
 using RevitSketchPoC.PdfExtract.Services;
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -36,6 +37,18 @@ namespace RevitSketchPoC.PdfExtract.Views
         private ZoneSlot? _activeSlot;
 
         public bool ZonesWereExported { get; private set; }
+
+        /// <summary>When false, hides vector/pixel color extraction (e.g. PdfPlantaLlm flow).</summary>
+        public bool ShowColorExtractionButtons { get; set; } = true;
+
+        /// <summary>Override zones index filename (default: pdf_extract_zones.json).</summary>
+        public string ZonesIndexFileName { get; set; } = PdfExtractArtifactLayout.ZonesIndexFileName;
+
+        /// <summary>Optional export instead of <see cref="PdfZoneRasterExportService"/>.</summary>
+        public Func<string, double[], double[], IReadOnlyList<string>>? CustomZoneExport { get; set; }
+
+        /// <summary>Raised after zones PNGs are saved successfully.</summary>
+        public event EventHandler? ZonesExported;
 
         public PdfZoneEditorWindow(string outputRoot)
         {
@@ -162,8 +175,12 @@ namespace RevitSketchPoC.PdfExtract.Views
                 Margin = new Thickness(0, 12, 0, 0)
             };
             footer.Children.Add(MakePrimaryButton("Exportar 2 zonas (PNG)", OnExportZones));
-            footer.Children.Add(MakePrimaryButton("Extrair cores (vetores)", OnExtractVectorColors));
-            footer.Children.Add(MakePrimaryButton("Extrair cores (pixels)", OnExtractPixelColors));
+            if (ShowColorExtractionButtons)
+            {
+                footer.Children.Add(MakePrimaryButton("Extrair cores (vetores)", OnExtractVectorColors));
+                footer.Children.Add(MakePrimaryButton("Extrair cores (pixels)", OnExtractPixelColors));
+            }
+
             footer.Children.Add(MakeSecondaryButton("Fechar", (_, _) => Close()));
             Grid.SetRow(footer, 3);
             root.Children.Add(footer);
@@ -175,7 +192,7 @@ namespace RevitSketchPoC.PdfExtract.Views
 
         private void TryLoadSavedZones()
         {
-            var path = System.IO.Path.Combine(_outputRoot, PdfExtractArtifactLayout.ZonesIndexFileName);
+            var path = System.IO.Path.Combine(_outputRoot, ZonesIndexFileName);
             if (!File.Exists(path))
             {
                 return;
@@ -471,9 +488,17 @@ namespace RevitSketchPoC.PdfExtract.Views
             try
             {
                 var result = ExportZones();
+                ZonesExported?.Invoke(this, EventArgs.Empty);
                 var message = "2 imagens guardadas:\n" +
-                              string.Join("\n", result.ExportedPngPaths) +
-                              "\n\nAgora podes extrair cores por vetores ou por pixels.";
+                              string.Join("\n", result.ExportedPngPaths);
+                if (ShowColorExtractionButtons)
+                {
+                    message += "\n\nAgora podes extrair cores por vetores ou por pixels.";
+                }
+                else
+                {
+                    message += "\n\nConcluído — apenas os 2 recortes PNG foram guardados.";
+                }
 
                 MessageBox.Show(
                     message,
@@ -499,26 +524,46 @@ namespace RevitSketchPoC.PdfExtract.Views
 
         private PdfZonesExportResult ExportZones()
         {
-            var result = PdfZoneRasterExportService.Export(new PdfZonesExportRequest
+            IReadOnlyList<string> exportedPaths;
+            string zonesJsonPath;
+
+            if (CustomZoneExport != null)
             {
-                OutputRoot = _outputRoot,
-                Planta = new PdfZoneDefinition
+                exportedPaths = CustomZoneExport(
+                    _outputRoot,
+                    _planta.BboxNorm ?? Array.Empty<double>(),
+                    _descricao.BboxNorm ?? Array.Empty<double>());
+                zonesJsonPath = System.IO.Path.Combine(_outputRoot, ZonesIndexFileName);
+            }
+            else
+            {
+                var result = PdfZoneRasterExportService.Export(new PdfZonesExportRequest
                 {
-                    Id = _planta.Id,
-                    Label = _planta.Label,
-                    BboxNorm = _planta.BboxNorm
-                },
-                Descricao = new PdfZoneDefinition
-                {
-                    Id = _descricao.Id,
-                    Label = _descricao.Label,
-                    BboxNorm = _descricao.BboxNorm
-                }
-            });
+                    OutputRoot = _outputRoot,
+                    Planta = new PdfZoneDefinition
+                    {
+                        Id = _planta.Id,
+                        Label = _planta.Label,
+                        BboxNorm = _planta.BboxNorm
+                    },
+                    Descricao = new PdfZoneDefinition
+                    {
+                        Id = _descricao.Id,
+                        Label = _descricao.Label,
+                        BboxNorm = _descricao.BboxNorm
+                    }
+                });
+                exportedPaths = result.ExportedPngPaths;
+                zonesJsonPath = result.ZonesJsonPath;
+            }
 
             ZonesWereExported = true;
             SetStatus("Zonas exportadas.");
-            return result;
+            return new PdfZonesExportResult
+            {
+                ZonesJsonPath = zonesJsonPath,
+                ExportedPngPaths = exportedPaths
+            };
         }
 
         private void RunColorExtraction(PdfPlantaCountRunMode runMode, string modeLabel)

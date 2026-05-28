@@ -9,6 +9,7 @@ using RevitSketchPoC.Sketch.Commands;
 using RevitSketchPoC.Sketch.Services;
 using RevitSketchPoC.Phase1_VectorExtraction.Commands;
 using RevitSketchPoC.PdfExtract.Commands;
+using RevitSketchPoC.PdfPlantaLlm.Commands;
 using System;
 using System.Globalization;
 using System.IO;
@@ -107,10 +108,17 @@ namespace RevitSketchPoC.App
                 assemblyPath,
                 typeof(PdfExtractExternalCommand).FullName);
 
+            var pdfPlantaLlmButtonData = new PushButtonData(
+                "PdfPlantaLlmButton",
+                "PDF\nZonas PNG",
+                assemblyPath,
+                typeof(PdfPlantaLlmExternalCommand).FullName);
+
             var sketchButton = panel.AddItem(pushButtonData) as PushButton;
             var chatButton = panel.AddItem(chatButtonData) as PushButton;
             var phase1Button = panel.AddItem(phase1ButtonData) as PushButton;
             var pdfExtractButton = panel.AddItem(pdfExtractButtonData) as PushButton;
+            var pdfPlantaLlmButton = panel.AddItem(pdfPlantaLlmButtonData) as PushButton;
 
             if (sketchButton != null)
             {
@@ -134,6 +142,12 @@ namespace RevitSketchPoC.App
             {
                 pdfExtractButton.LargeImage = CreateMonogramIcon("PDF", Colors.DarkSlateBlue, 32);
                 pdfExtractButton.Image = CreateMonogramIcon("PDF", Colors.DarkSlateBlue, 16);
+            }
+
+            if (pdfPlantaLlmButton != null)
+            {
+                pdfPlantaLlmButton.LargeImage = CreateMonogramIcon("PNG", Colors.MediumPurple, 32);
+                pdfPlantaLlmButton.Image = CreateMonogramIcon("PNG", Colors.MediumPurple, 16);
             }
         }
 

@@ -124,7 +124,8 @@ namespace RevitSketchPoC.Chat.Services
         public Task<string> CompleteAsync(
             IReadOnlyList<ChatLlmTurn> turns,
             string? revitContextForSystem = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            string? systemPromptOverride = null)
         {
             var provider = string.IsNullOrWhiteSpace(_settings.LlmProvider)
                 ? "Ollama"
@@ -132,17 +133,17 @@ namespace RevitSketchPoC.Chat.Services
 
             if (string.Equals(provider, "Ollama", StringComparison.OrdinalIgnoreCase))
             {
-                return CompleteOllamaAsync(turns, revitContextForSystem, cancellationToken);
+                return CompleteOllamaAsync(turns, revitContextForSystem, cancellationToken, systemPromptOverride);
             }
 
             if (string.Equals(provider, "Gemini", StringComparison.OrdinalIgnoreCase))
             {
-                return CompleteGeminiAsync(turns, revitContextForSystem, cancellationToken);
+                return CompleteGeminiAsync(turns, revitContextForSystem, cancellationToken, systemPromptOverride);
             }
 
             if (string.Equals(provider, "Nvidia", StringComparison.OrdinalIgnoreCase))
             {
-                return CompleteNvidiaOpenAiAsync(turns, revitContextForSystem, cancellationToken);
+                return CompleteNvidiaOpenAiAsync(turns, revitContextForSystem, cancellationToken, systemPromptOverride);
             }
 
             throw new InvalidOperationException(
@@ -159,10 +160,24 @@ namespace RevitSketchPoC.Chat.Services
             return SystemPromptBase + "\n\n### Revit context (from plugin)\n" + revitContextForSystem.Trim();
         }
 
+        private static string ResolveSystemPrompt(string? revitContextForSystem, string? systemPromptOverride)
+        {
+            var basePrompt = string.IsNullOrWhiteSpace(systemPromptOverride)
+                ? SystemPromptBase
+                : systemPromptOverride.Trim();
+            if (string.IsNullOrWhiteSpace(revitContextForSystem))
+            {
+                return basePrompt;
+            }
+
+            return basePrompt + "\n\n### Contexto adicional\n" + revitContextForSystem.Trim();
+        }
+
         private async Task<string> CompleteOllamaAsync(
             IReadOnlyList<ChatLlmTurn> turns,
             string? revitContextForSystem,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? systemPromptOverride = null)
         {
             var baseUrl = NormalizeOllamaBaseUrl(_settings.OllamaBaseUrl);
             var model = string.IsNullOrWhiteSpace(_settings.OllamaModel) ? "llava" : _settings.OllamaModel.Trim();
@@ -170,7 +185,7 @@ namespace RevitSketchPoC.Chat.Services
 
             var messages = new List<object>
             {
-                new { role = "system", content = MergeSystemPrompt(revitContextForSystem) }
+                new { role = "system", content = ResolveSystemPrompt(revitContextForSystem, systemPromptOverride) }
             };
 
             foreach (var turn in turns)
@@ -221,7 +236,8 @@ namespace RevitSketchPoC.Chat.Services
         private async Task<string> CompleteGeminiAsync(
             IReadOnlyList<ChatLlmTurn> turns,
             string? revitContextForSystem,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? systemPromptOverride = null)
         {
             if (string.IsNullOrWhiteSpace(_settings.GeminiApiKey))
             {
@@ -285,7 +301,7 @@ namespace RevitSketchPoC.Chat.Services
             {
                 systemInstruction = new
                 {
-                    parts = new object[] { new { text = MergeSystemPrompt(revitContextForSystem) } }
+                    parts = new object[] { new { text = ResolveSystemPrompt(revitContextForSystem, systemPromptOverride) } }
                 },
                 contents
             };
@@ -308,7 +324,8 @@ namespace RevitSketchPoC.Chat.Services
         private async Task<string> CompleteNvidiaOpenAiAsync(
             IReadOnlyList<ChatLlmTurn> turns,
             string? revitContextForSystem,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            string? systemPromptOverride = null)
         {
             if (string.IsNullOrWhiteSpace(_settings.NvidiaApiKey))
             {
@@ -322,7 +339,7 @@ namespace RevitSketchPoC.Chat.Services
 
             var messages = new List<object>
             {
-                new { role = "system", content = MergeSystemPrompt(revitContextForSystem) }
+                new { role = "system", content = ResolveSystemPrompt(revitContextForSystem, systemPromptOverride) }
             };
 
             foreach (var turn in turns)
