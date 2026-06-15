@@ -10,6 +10,7 @@ using RevitSketchPoC.Sketch.Services;
 using RevitSketchPoC.Phase1_VectorExtraction.Commands;
 using RevitSketchPoC.PdfExtract.Commands;
 using RevitSketchPoC.PdfPlantaLlm.Commands;
+using RevitSketchPoC.StructuralImport.Commands;
 using System;
 using System.Globalization;
 using System.IO;
@@ -114,11 +115,18 @@ namespace RevitSketchPoC.App
                 assemblyPath,
                 typeof(PdfPlantaLlmExternalCommand).FullName);
 
+            var structuralJsonButtonData = new PushButtonData(
+                "StructuralJsonImportButton",
+                "JSON\nPilares",
+                assemblyPath,
+                typeof(StructuralJsonImportExternalCommand).FullName);
+
             var sketchButton = panel.AddItem(pushButtonData) as PushButton;
             var chatButton = panel.AddItem(chatButtonData) as PushButton;
             var phase1Button = panel.AddItem(phase1ButtonData) as PushButton;
             var pdfExtractButton = panel.AddItem(pdfExtractButtonData) as PushButton;
             var pdfPlantaLlmButton = panel.AddItem(pdfPlantaLlmButtonData) as PushButton;
+            var structuralJsonButton = panel.AddItem(structuralJsonButtonData) as PushButton;
 
             if (sketchButton != null)
             {
@@ -148,6 +156,12 @@ namespace RevitSketchPoC.App
             {
                 pdfPlantaLlmButton.LargeImage = CreateMonogramIcon("PNG", Colors.MediumPurple, 32);
                 pdfPlantaLlmButton.Image = CreateMonogramIcon("PNG", Colors.MediumPurple, 16);
+            }
+
+            if (structuralJsonButton != null)
+            {
+                structuralJsonButton.LargeImage = CreateMonogramIcon("JS", Colors.DarkGoldenrod, 32);
+                structuralJsonButton.Image = CreateMonogramIcon("JS", Colors.DarkGoldenrod, 16);
             }
         }
 

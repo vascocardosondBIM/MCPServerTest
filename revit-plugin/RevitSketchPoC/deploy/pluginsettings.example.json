@@ -1,6 +1,9 @@
 {
   "TcpPort": 8081,
-  "LlmProvider": "Ollama",
+  "LlmProvider": "OpenAI",
+  "OpenAiApiKey": "",
+  "OpenAiModel": "gpt-4o-mini",
+  "OpenAiChatCompletionsUrl": "",
   "OllamaBaseUrl": "http://localhost:11434",
   "OllamaModel": "llava",
   "GeminiApiKey": "",
@@ -10,5 +13,12 @@
   "NvidiaChatCompletionsUrl": "",
   "DefaultWallHeightMeters": 3.0,
   "DefaultFalseCeilingDropMeters": 0.30,
-  "DefaultRailingTypeName": ""
+  "DefaultRailingTypeName": "",
+  "PythonExecutablePath": "C:\\Users\\SEU_USER\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
+  "PythonOcrExecutablePath": "",
+  "DefaultStructuralColumnFamilyName": "",
+  "DefaultCircularColumnFamilyName": "",
+  "StructuralImportMetersPerPixel": 0.01,
+  "StructuralImportScaleDenominator": 100,
+  "StructuralImportMinConfidence": 0.5
 }

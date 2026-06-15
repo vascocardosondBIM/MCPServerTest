@@ -131,23 +131,38 @@ namespace RevitSketchPoC.Chat.Services
                 ? "Ollama"
                 : _settings.LlmProvider.Trim();
 
-            if (string.Equals(provider, "Ollama", StringComparison.OrdinalIgnoreCase))
+            if (LlmProviderNames.IsOllama(provider))
             {
                 return CompleteOllamaAsync(turns, revitContextForSystem, cancellationToken, systemPromptOverride);
             }
 
-            if (string.Equals(provider, "Gemini", StringComparison.OrdinalIgnoreCase))
+            if (LlmProviderNames.IsGemini(provider))
             {
                 return CompleteGeminiAsync(turns, revitContextForSystem, cancellationToken, systemPromptOverride);
             }
 
-            if (string.Equals(provider, "Nvidia", StringComparison.OrdinalIgnoreCase))
+            if (LlmProviderNames.IsNvidia(provider))
             {
-                return CompleteNvidiaOpenAiAsync(turns, revitContextForSystem, cancellationToken, systemPromptOverride);
+                return CompleteOpenAiCompatibleAsync(
+                    turns,
+                    revitContextForSystem,
+                    cancellationToken,
+                    systemPromptOverride,
+                    useOpenAi: false);
+            }
+
+            if (LlmProviderNames.IsOpenAi(provider))
+            {
+                return CompleteOpenAiCompatibleAsync(
+                    turns,
+                    revitContextForSystem,
+                    cancellationToken,
+                    systemPromptOverride,
+                    useOpenAi: true);
             }
 
             throw new InvalidOperationException(
-                "Unknown LlmProvider in pluginsettings.json: \"" + provider + "\". Use \"Ollama\", \"Gemini\", or \"Nvidia\".");
+                "Unknown LlmProvider in pluginsettings.json: \"" + provider + "\". Use " + LlmProviderNames.SupportedList);
         }
 
         private static string MergeSystemPrompt(string? revitContextForSystem)
@@ -321,108 +336,44 @@ namespace RevitSketchPoC.Chat.Services
             return SketchInterpretationParser.ExtractAssistantTextFromGeminiResponse(payload);
         }
 
-        private async Task<string> CompleteNvidiaOpenAiAsync(
+        private Task<string> CompleteOpenAiCompatibleAsync(
             IReadOnlyList<ChatLlmTurn> turns,
             string? revitContextForSystem,
             CancellationToken cancellationToken,
-            string? systemPromptOverride = null)
+            string? systemPromptOverride,
+            bool useOpenAi)
         {
-            if (string.IsNullOrWhiteSpace(_settings.NvidiaApiKey))
-            {
-                throw new InvalidOperationException("NvidiaApiKey is empty. Set it in pluginsettings.json.");
-            }
+            const string nvidiaDefaultUrl = "https://integrate.api.nvidia.com/v1/chat/completions";
+            const string openAiDefaultUrl = "https://api.openai.com/v1/chat/completions";
 
-            var url = NormalizeNvidiaChatCompletionsUrl(_settings.NvidiaChatCompletionsUrl);
-            var model = string.IsNullOrWhiteSpace(_settings.NvidiaModel)
-                ? "google/gemma-3n-e4b-it"
-                : _settings.NvidiaModel.Trim();
+            var apiKey = useOpenAi ? _settings.OpenAiApiKey : _settings.NvidiaApiKey;
+            var url = OpenAiCompatibleHttpChat.NormalizeChatCompletionsUrl(
+                useOpenAi ? _settings.OpenAiChatCompletionsUrl : _settings.NvidiaChatCompletionsUrl,
+                useOpenAi ? openAiDefaultUrl : nvidiaDefaultUrl);
+            var model = useOpenAi
+                ? (string.IsNullOrWhiteSpace(_settings.OpenAiModel) ? "gpt-4o" : _settings.OpenAiModel.Trim())
+                : (string.IsNullOrWhiteSpace(_settings.NvidiaModel)
+                    ? "google/gemma-3n-e4b-it"
+                    : _settings.NvidiaModel.Trim());
+            var label = useOpenAi ? "OpenAI" : "NVIDIA";
 
-            var messages = new List<object>
-            {
-                new { role = "system", content = ResolveSystemPrompt(revitContextForSystem, systemPromptOverride) }
-            };
-
-            foreach (var turn in turns)
-            {
-                var trimmed = turn.Text?.Trim();
-                if (string.IsNullOrEmpty(trimmed) && string.IsNullOrEmpty(turn.ImageBase64))
-                {
-                    continue;
-                }
-
-                var text = string.IsNullOrEmpty(trimmed) ? "(image attached)" : trimmed;
-                if (turn.IsUser && !string.IsNullOrEmpty(turn.ImageBase64))
-                {
-                    var mime = string.IsNullOrWhiteSpace(turn.ImageMimeType) ? "image/png" : turn.ImageMimeType.Trim();
-                    var dataUrl = "data:" + mime + ";base64," + turn.ImageBase64;
-                    messages.Add(new
-                    {
-                        role = "user",
-                        content = new object[]
-                        {
-                            new { type = "text", text },
-                            new { type = "image_url", image_url = new { url = dataUrl } }
-                        }
-                    });
-                }
-                else
-                {
-                    messages.Add(new
-                    {
-                        role = turn.IsUser ? "user" : "assistant",
-                        content = text
-                    });
-                }
-            }
+            var messages = OpenAiCompatibleChatMessages.Build(
+                ResolveSystemPrompt(revitContextForSystem, systemPromptOverride),
+                turns);
 
             if (messages.Count <= 1)
             {
                 throw new InvalidOperationException("No user/assistant messages to send.");
             }
 
-            var body = new
-            {
+            return OpenAiCompatibleHttpChat.CompleteAsync(
+                apiKey,
+                url,
                 model,
                 messages,
-                stream = false,
-                max_tokens = 8192,
-                temperature = 0.2,
-                top_p = 0.7,
-                frequency_penalty = 0.0,
-                presence_penalty = 0.0
-            };
-
-            var json = JsonConvert.SerializeObject(body);
-            using (var req = new HttpRequestMessage(HttpMethod.Post, url))
-            {
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _settings.NvidiaApiKey.Trim());
-                req.Headers.Accept.ParseAdd("application/json");
-                req.Content = new StringContent(json, Encoding.UTF8, "application/json");
-
-                var response = await Http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-                var payload = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                if (!response.IsSuccessStatusCode)
-                {
-                    throw new InvalidOperationException(
-                        "NVIDIA API error (" + (int)response.StatusCode + "). URL: " + url + "\n\n---\n" + payload);
-                }
-
-                return OpenAiChatCompletionParser.ExtractAssistantContent(payload);
-            }
-        }
-
-        private static string NormalizeNvidiaChatCompletionsUrl(string? url)
-        {
-            var u = string.IsNullOrWhiteSpace(url)
-                ? "https://integrate.api.nvidia.com/v1/chat/completions"
-                : url.Trim();
-            if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            {
-                u = "https://" + u;
-            }
-
-            return u;
+                cancellationToken,
+                label,
+                OpenAiCompletionOptions.Default);
         }
 
         private static string ExtractOllamaAssistantContent(string payload)

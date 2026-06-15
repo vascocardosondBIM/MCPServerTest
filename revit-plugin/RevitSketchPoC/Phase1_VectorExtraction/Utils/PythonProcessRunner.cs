@@ -10,12 +10,24 @@ namespace RevitSketchPoC.Phase1_VectorExtraction.Utils
         public static void Run(string arguments, int timeoutMs, string failureMessage) =>
             _ = RunReturningStdout(arguments, timeoutMs, failureMessage);
 
+        public static void Run(string arguments, int timeoutMs, string failureMessage, string? pythonExecutable) =>
+            _ = RunReturningStdout(arguments, timeoutMs, failureMessage, pythonExecutable);
+
         /// <summary>Executa Python e devolve stdout completo (útil para diagnosticar ou ler caminho de índice).</summary>
-        public static string RunReturningStdout(string arguments, int timeoutMs, string failureMessage)
+        public static string RunReturningStdout(string arguments, int timeoutMs, string failureMessage) =>
+            RunReturningStdout(arguments, timeoutMs, failureMessage, null);
+
+        /// <param name="pythonExecutable">Caminho para python.exe; null ou vazio = <c>python</c> no PATH.</param>
+        public static string RunReturningStdout(
+            string arguments,
+            int timeoutMs,
+            string failureMessage,
+            string? pythonExecutable)
         {
+            var exe = string.IsNullOrWhiteSpace(pythonExecutable) ? "python" : pythonExecutable.Trim().Trim('"');
             var startInfo = new ProcessStartInfo
             {
-                FileName = "python",
+                FileName = exe,
                 Arguments = arguments,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -61,7 +73,8 @@ namespace RevitSketchPoC.Phase1_VectorExtraction.Utils
                 {
                     throw new InvalidOperationException(
                         failureMessage + Environment.NewLine +
-                        "Confirma Python + PyMuPDF (`python -m pip install pymupdf`)." + Environment.NewLine +
+                        "Python: " + exe + Environment.NewLine +
+                        "Confirma Python + dependências (`python -m pip install …`)." + Environment.NewLine +
                         "stderr: " + (stdErr.Length == 0 ? "(vazio)" : stdErr.ToString().Trim()) + Environment.NewLine +
                         "stdout: " + (stdOut.Length == 0 ? "(vazio)" : stdOut.ToString().Trim()));
                 }

@@ -50,8 +50,9 @@ namespace RevitSketchPoC.PdfExtract.Views
         /// <summary>Raised after zones PNGs are saved successfully.</summary>
         public event EventHandler? ZonesExported;
 
-        public PdfZoneEditorWindow(string outputRoot)
+        public PdfZoneEditorWindow(string outputRoot, bool showColorExtractionButtons = true)
         {
+            ShowColorExtractionButtons = showColorExtractionButtons;
             _outputRoot = outputRoot ?? throw new ArgumentNullException(nameof(outputRoot));
             _previewPath = PdfExtractPreviewService.GetPreviewPngPath(outputRoot);
 
@@ -175,7 +176,7 @@ namespace RevitSketchPoC.PdfExtract.Views
                 Margin = new Thickness(0, 12, 0, 0)
             };
             footer.Children.Add(MakePrimaryButton("Exportar 2 zonas (PNG)", OnExportZones));
-            if (ShowColorExtractionButtons)
+            if (showColorExtractionButtons)
             {
                 footer.Children.Add(MakePrimaryButton("Extrair cores (vetores)", OnExtractVectorColors));
                 footer.Children.Add(MakePrimaryButton("Extrair cores (pixels)", OnExtractPixelColors));
@@ -234,7 +235,7 @@ namespace RevitSketchPoC.PdfExtract.Views
 
                 RefreshZoneListDisplay();
                 RedrawOverlays();
-                SetStatus("Zonas carregadas de pdf_extract_zones.json.");
+                SetStatus("Zonas carregadas de " + ZonesIndexFileName + ".");
             }
             catch (Exception ex)
             {

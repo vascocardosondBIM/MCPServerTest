@@ -80,5 +80,19 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>PdfExtract\Scripts\pdf_planta_counts.py</Link>
     </Content>
+    <EmbeddedResource Include="PdfPlantaLlm\Scripts\pdf_planta_analyze.py">
+      <LogicalName>RevitSketchPoC.PdfPlantaLlm.Scripts.pdf_planta_analyze.py</LogicalName>
+    </EmbeddedResource>
+    <Content Include="PdfPlantaLlm\Scripts\pdf_planta_analyze.py">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>PdfPlantaLlm\Scripts\pdf_planta_analyze.py</Link>
+    </Content>
+    <EmbeddedResource Include="PdfPlantaLlm\Scripts\pdf_planta_ocr.py">
+      <LogicalName>RevitSketchPoC.PdfPlantaLlm.Scripts.pdf_planta_ocr.py</LogicalName>
+    </EmbeddedResource>
+    <Content Include="PdfPlantaLlm\Scripts\pdf_planta_ocr.py">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>PdfPlantaLlm\Scripts\pdf_planta_ocr.py</Link>
+    </Content>
   </ItemGroup>
 </Project>

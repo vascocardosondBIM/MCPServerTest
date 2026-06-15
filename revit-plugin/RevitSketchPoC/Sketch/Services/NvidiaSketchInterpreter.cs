@@ -1,9 +1,5 @@
-using Newtonsoft.Json;
 using System;
 using System.IO;
-using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Text;
 using System.Threading.Tasks;
 using RevitSketchPoC.Core;
 using RevitSketchPoC.Core.Configuration;
@@ -15,7 +11,6 @@ namespace RevitSketchPoC.Sketch.Services
     public sealed class NvidiaSketchInterpreter : ISketchInterpreter
     {
         private readonly PluginSettings _settings;
-        private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
 
         public NvidiaSketchInterpreter(PluginSettings settings)
         {
@@ -31,7 +26,9 @@ namespace RevitSketchPoC.Sketch.Services
 
             var (base64, mimeType) = ResolveImage(request);
             var prompt = SketchLlmPrompts.BuildForSketchRequest(request);
-            var url = NormalizeChatCompletionsUrl(_settings.NvidiaChatCompletionsUrl);
+            var url = OpenAiCompatibleHttpChat.NormalizeChatCompletionsUrl(
+                _settings.NvidiaChatCompletionsUrl,
+                "https://integrate.api.nvidia.com/v1/chat/completions");
             var model = string.IsNullOrWhiteSpace(_settings.NvidiaModel)
                 ? "google/gemma-3n-e4b-it"
                 : _settings.NvidiaModel.Trim();
@@ -50,37 +47,16 @@ namespace RevitSketchPoC.Sketch.Services
                 }
             };
 
-            var body = new
-            {
-                model,
-                messages,
-                stream = false,
-                max_tokens = 8192,
-                temperature = 0.2,
-                top_p = 0.7,
-                frequency_penalty = 0.0,
-                presence_penalty = 0.0
-            };
+            var assistantText = await OpenAiCompatibleHttpChat.CompleteAsync(
+                    _settings.NvidiaApiKey,
+                    url,
+                    model,
+                    messages,
+                    apiErrorLabel: "NVIDIA")
+                .ConfigureAwait(true);
 
-            var json = JsonConvert.SerializeObject(body);
-            using (var req = new HttpRequestMessage(HttpMethod.Post, url))
-            {
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _settings.NvidiaApiKey.Trim());
-                req.Headers.Accept.ParseAdd("application/json");
-                req.Content = new StringContent(json, Encoding.UTF8, "application/json");
-
-                var response = await Http.SendAsync(req).ConfigureAwait(true);
-                var payload = await response.Content.ReadAsStringAsync().ConfigureAwait(true);
-                if (!response.IsSuccessStatusCode)
-                {
-                    throw new InvalidOperationException(
-                        "NVIDIA API recusou o pedido (" + (int)response.StatusCode + "). URL: " + url + "\n\n---\n" + payload);
-                }
-
-                var assistantText = OpenAiChatCompletionParser.ExtractAssistantContent(payload);
-                var jsonBlock = SketchInterpretationParser.ExtractJsonObjectFromAssistantText(assistantText);
-                return SketchInterpretationParser.DeserializeAndValidate(jsonBlock);
-            }
+            var jsonBlock = SketchInterpretationParser.ExtractJsonObjectFromAssistantText(assistantText);
+            return SketchInterpretationParser.DeserializeAndValidate(jsonBlock);
         }
 
         private static (string Base64, string MimeType) ResolveImage(SketchToBimRequest request)
@@ -104,20 +80,6 @@ namespace RevitSketchPoC.Sketch.Services
             var ext = Path.GetExtension(request.ImagePath)?.ToLowerInvariant();
             var mimeType = ext == ".jpg" || ext == ".jpeg" ? "image/jpeg" : "image/png";
             return (Convert.ToBase64String(bytes), mimeType);
-        }
-
-        private static string NormalizeChatCompletionsUrl(string? url)
-        {
-            var u = string.IsNullOrWhiteSpace(url)
-                ? "https://integrate.api.nvidia.com/v1/chat/completions"
-                : url.Trim();
-            if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            {
-                u = "https://" + u;
-            }
-
-            return u;
         }
     }
 }

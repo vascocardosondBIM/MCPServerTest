@@ -1,0 +1,26 @@
+# Cache
+__pycache__/
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Build
+*.egg-info
+build/
+dist/
+
+# Dataset
+dataset/
+dataset-*.zip
+
+# Other
+_dev_*
+.old/
+.out/
+~$*
+test/.out

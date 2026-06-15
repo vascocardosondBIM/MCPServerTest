@@ -1,0 +1,15 @@
+dist: xenial
+notifications:
+  email: false
+language: java
+
+# command to build
+install:
+  - "cd afpars"
+  - "./gradlew assemble"
+
+# command to run tests
+script:
+  - "./gradlew check"
+
+after_success:

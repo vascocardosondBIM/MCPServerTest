@@ -1,9 +1,12 @@
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.UI;
+using RevitSketchPoC.Core.Configuration;
 using RevitSketchPoC.PdfPlantaLlm.Services;
 using RevitSketchPoC.PdfPlantaLlm.ViewModels;
 using RevitSketchPoC.PdfPlantaLlm.Views;
 using System;
+using System.IO;
+using System.Reflection;
 using System.Threading.Tasks;
 
 namespace RevitSketchPoC.PdfPlantaLlm.Commands
@@ -15,7 +18,9 @@ namespace RevitSketchPoC.PdfPlantaLlm.Commands
         {
             try
             {
-                var window = new PdfPlantaLlmWindow();
+                var assemblyDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? string.Empty;
+                var settings = PluginSettingsLoader.Load(assemblyDir);
+                var window = new PdfPlantaLlmWindow(settings);
 
                 window.ViewModel.PreviewRequested += (_, request) =>
                 {
@@ -35,7 +40,7 @@ namespace RevitSketchPoC.PdfPlantaLlm.Commands
 
                                 try
                                 {
-                                    OpenZoneEditor(window, result.OutputRoot);
+                                    OpenZoneEditor(window);
                                 }
                                 catch (Exception editorEx)
                                 {
@@ -64,17 +69,20 @@ namespace RevitSketchPoC.PdfPlantaLlm.Commands
             }
         }
 
-        private static void OpenZoneEditor(PdfPlantaLlmWindow window, string outputRoot)
+        private static void OpenZoneEditor(PdfPlantaLlmWindow window)
         {
-            var editor = PdfPlantaLlmViewModel.CreateZoneEditor(outputRoot);
-            editor.Owner = window;
-            editor.ZonesExported += (_, _) => window.ViewModel.RefreshAfterZonesExported();
-            editor.ShowDialog();
-            if (editor.ZonesWereExported)
+            var outputRoot = window.ViewModel.GetOutputRootForEditor();
+            if (string.IsNullOrWhiteSpace(outputRoot))
             {
-                window.ViewModel.RefreshAfterZonesExported();
-                window.ViewModel.AppendStatus("2 PNGs guardados (planta + descrição).");
+                return;
             }
+
+            var assemblyDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? string.Empty;
+            var settings = PluginSettingsLoader.Load(assemblyDir);
+            var editor = PdfPlantaLlmViewModel.CreateZoneEditor(outputRoot, settings);
+            editor.Owner = window;
+            editor.ShowDialog();
+            window.ViewModel.OnZoneEditorClosed(editor.ZonesWereExported);
         }
     }
 }

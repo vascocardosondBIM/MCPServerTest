@@ -11,6 +11,22 @@ namespace RevitSketchPoC.PdfPlantaLlm.Configuration
         public const string ZoneDescricaoId = "descricao";
         public const string ZonePreviewPng = "preview.png";
 
+        public const string ColorPaletteFileName = "planta_color_palette.json";
+
+        public const string ColorMapFileName = "planta_color_map.json";
+
+        public const string CvGeometryFileName = "planta_cv_geometry.json";
+
+        public const string ZoneExportRequestFileName = "zones_export_request.json";
+
+        public const string ZoneExportMetaFileName = "zones_export_meta.json";
+
+        public const string OcrRawFileName = "planta_ocr_raw.json";
+
+        public const string OcrNormalizedFileName = "planta_ocr_normalized.json";
+
+        public const string TagSpecFileName = "planta_pillar_tag_spec.json";
+
         public static string GetPlantaPreviewPath(string outputRoot) =>
             System.IO.Path.Combine(
                 outputRoot,

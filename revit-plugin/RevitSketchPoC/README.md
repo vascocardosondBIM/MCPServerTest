@@ -158,7 +158,8 @@ Para o detalhe campo-a-campo (tolerâncias de footprint, regras de colocação, 
 Coloca `pluginsettings.json` **na mesma pasta que a DLL** após o build (ou edita o que está em `deploy/` antes de copiar).
 
 - **`TcpPort`**: alinha com `REVIT_SKETCH_PORT` no Node (ex.: `8081`).
-- **`LlmProvider`**: `"Ollama"`, `"Gemini"` ou **`"Nvidia"`** (API [NVIDIA NIM](https://integrate.api.nvidia.com/), formato OpenAI `chat/completions`).
+- **`LlmProvider`**: `"Ollama"`, `"Gemini"`, **`"Nvidia"`** (NVIDIA NIM) ou **`"OpenAI"`** (ex. `gpt-4o`; aliases: `OpenAi`, `GPT`, `ChatGPT`).
+- **`OpenAiApiKey`** / **`OpenAiModel`** / **`OpenAiChatCompletionsUrl`**: só quando o provider é OpenAI; URL vazia → `https://api.openai.com/v1/chat/completions`. Não commits a chave.
 - **`OllamaBaseUrl`** / **`OllamaModel`**: só quando `LlmProvider` é Ollama; modelo com **visão** para sketch (ex. `llava`). Não commits dados sensíveis.
 - **`GeminiApiKey`** / **`GeminiModel`**: só quando o provider é Gemini; chave **vazia** no Git, preenchida só localmente (ex. `gemini-2.0-flash`).
 - **`NvidiaApiKey`**: token Bearer (ex. `nvapi-...`); **vazio** no Git, preenchido só localmente quando usas NVIDIA.
@@ -256,6 +257,7 @@ O servidor Node **não** chama Ollama, Gemini nem NVIDIA; o **plugin C#** lê `p
 | Ollama | `Cliente IA → MCP (Node) → TCP :8081 → RevitSketchPoC → HTTP Ollama (ex. /api/chat)` |
 | Gemini | `… → RevitSketchPoC → API Google Gemini` |
 | NVIDIA | `… → RevitSketchPoC → https://integrate.api.nvidia.com/v1/chat/completions` (ou URL em `NvidiaChatCompletionsUrl`) |
+| OpenAI | `… → RevitSketchPoC → https://api.openai.com/v1/chat/completions` (ou URL em `OpenAiChatCompletionsUrl`) |
 
 ## Ollama (recomendado para PoC local sem chave cloud)
 
@@ -273,6 +275,17 @@ O servidor Node **não** chama Ollama, Gemini nem NVIDIA; o **plugin C#** lê `p
 3. Opcional: `NvidiaChatCompletionsUrl` se o teu ambiente não usar o default `https://integrate.api.nvidia.com/v1/chat/completions`.
 
 Sem `NvidiaApiKey` válida com `LlmProvider: Nvidia`, o plugin reporta erro claro.
+
+## OpenAI (GPT-4o, etc.)
+
+1. Obtém uma API key OpenAI (`sk-...`).
+2. Em `pluginsettings.json`:
+   - `"LlmProvider": "OpenAI"`
+   - `OpenAiApiKey` com a chave
+   - `OpenAiModel`: `gpt-4o` (ou `gpt-4o-mini`)
+3. Opcional: `OpenAiChatCompletionsUrl` para Azure OpenAI ou proxy compatível.
+
+Sem `OpenAiApiKey` válida com `LlmProvider: OpenAI`, o plugin reporta erro claro. O GPT-4o suporta imagens (sketch, chat, PDF zonas).
 
 ## Gemini (opcional)
 

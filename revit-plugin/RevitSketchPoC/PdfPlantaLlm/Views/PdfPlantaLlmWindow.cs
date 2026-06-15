@@ -1,3 +1,4 @@
+using RevitSketchPoC.Core.Configuration;
 using RevitSketchPoC.PdfPlantaLlm.ViewModels;
 using System;
 using System.ComponentModel;
@@ -16,9 +17,9 @@ namespace RevitSketchPoC.PdfPlantaLlm.Views
 
         public PdfPlantaLlmViewModel ViewModel { get; }
 
-        public PdfPlantaLlmWindow()
+        public PdfPlantaLlmWindow(PluginSettings settings)
         {
-            Title = "PDF — zonas (só PNG)";
+            Title = "PDF — zonas + análise LLM";
             Width = 920;
             Height = 720;
             MinWidth = 720;
@@ -28,7 +29,7 @@ namespace RevitSketchPoC.PdfPlantaLlm.Views
             Background = Brushes.White;
             FontFamily = new FontFamily("Segoe UI");
 
-            ViewModel = new PdfPlantaLlmViewModel();
+            ViewModel = new PdfPlantaLlmViewModel(settings);
             DataContext = ViewModel;
             Content = LoadLayoutFromXaml();
             Closing += OnClosingWhileBusy;

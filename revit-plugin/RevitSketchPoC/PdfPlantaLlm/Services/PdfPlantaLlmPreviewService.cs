@@ -31,7 +31,7 @@ namespace RevitSketchPoC.PdfPlantaLlm.Services
 
             var dpi = request.PreviewDpi > 0
                 ? request.PreviewDpi
-                : PdfExtractRasterPresets.PreviewDpi;
+                : PdfPlantaLlmRasterPresets.PreviewDpi;
 
             var pdfName = Path.GetFileNameWithoutExtension(request.PdfPath) ?? "document";
             foreach (var c in Path.GetInvalidFileNameChars())
@@ -65,7 +65,8 @@ namespace RevitSketchPoC.PdfPlantaLlm.Services
             PythonProcessRunner.RunReturningStdout(
                 args,
                 PdfExtractPythonTimeouts.PreviewMs,
-                "Falha ao gerar preview do PDF (PyMuPDF).");
+                "Falha ao gerar preview do PDF (PyMuPDF).",
+                request.PythonExecutablePath);
 
             var previewPath = Path.Combine(outputRoot, PdfPlantaLlmArtifactLayout.PreviewPagePng);
             var sessionPath = Path.Combine(outputRoot, PdfPlantaLlmArtifactLayout.SessionFileName);

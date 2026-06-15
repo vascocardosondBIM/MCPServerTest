@@ -147,12 +147,18 @@ namespace RevitSketchPoC.Sketch.Services
                 return await InferWithGeminiAsync(settings, imagePath, tileId, page).ConfigureAwait(false);
             }
 
-            if (string.Equals(provider, "Nvidia", StringComparison.OrdinalIgnoreCase))
+            if (LlmProviderNames.IsNvidia(provider))
             {
                 return await InferWithNvidiaAsync(settings, imagePath, tileId, page).ConfigureAwait(false);
             }
 
-            throw new InvalidOperationException("LlmProvider não suportado para Spike 2: " + provider);
+            if (LlmProviderNames.IsOpenAi(provider))
+            {
+                return await InferWithOpenAiAsync(settings, imagePath, tileId, page).ConfigureAwait(false);
+            }
+
+            throw new InvalidOperationException(
+                "LlmProvider não suportado para Spike 2: " + provider + ". Use " + LlmProviderNames.SupportedList);
         }
 
         private static async Task<string> InferWithOllamaAsync(
@@ -286,6 +292,47 @@ namespace RevitSketchPoC.Sketch.Services
 
             var payload = await PostJsonAsync(url, body, headers).ConfigureAwait(false);
             return OpenAiChatCompletionParser.ExtractAssistantContent(payload);
+        }
+
+        private static async Task<string> InferWithOpenAiAsync(
+            PluginSettings settings,
+            string imagePath,
+            string tileId,
+            int page)
+        {
+            if (string.IsNullOrWhiteSpace(settings.OpenAiApiKey))
+            {
+                throw new InvalidOperationException("OpenAiApiKey vazio para inferência Spike 2.");
+            }
+
+            var model = string.IsNullOrWhiteSpace(settings.OpenAiModel) ? "gpt-4o" : settings.OpenAiModel.Trim();
+            var url = OpenAiCompatibleHttpChat.NormalizeChatCompletionsUrl(
+                settings.OpenAiChatCompletionsUrl,
+                "https://api.openai.com/v1/chat/completions");
+            var bytes = File.ReadAllBytes(imagePath);
+            var mimeType = ResolveImageMimeType(imagePath);
+            var dataUrl = "data:" + mimeType + ";base64," + Convert.ToBase64String(bytes);
+
+            var messages = new object[]
+            {
+                new
+                {
+                    role = "user",
+                    content = new object[]
+                    {
+                        new { type = "text", text = BuildTilePrompt(tileId, page) },
+                        new { type = "image_url", image_url = new { url = dataUrl } }
+                    }
+                }
+            };
+
+            return await OpenAiCompatibleHttpChat.CompleteAsync(
+                    settings.OpenAiApiKey,
+                    url,
+                    model,
+                    messages,
+                    apiErrorLabel: "OpenAI")
+                .ConfigureAwait(false);
         }
 
         private static async Task<string> PostJsonAsync(string url, object body, Dictionary<string, string>? headers)

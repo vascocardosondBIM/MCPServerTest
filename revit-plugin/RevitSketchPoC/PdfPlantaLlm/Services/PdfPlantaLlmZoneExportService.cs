@@ -1,17 +1,16 @@
 using Newtonsoft.Json.Linq;
 using RevitSketchPoC.PdfExtract.Contracts;
-using RevitSketchPoC.PdfExtract.Services;
 using RevitSketchPoC.PdfPlantaLlm.Configuration;
+using RevitSketchPoC.PdfPlantaLlm.Services.Pdf;
+using RevitSketchPoC.Phase1_VectorExtraction.Utils;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Windows;
-using System.Windows.Media.Imaging;
 
 namespace RevitSketchPoC.PdfPlantaLlm.Services
 {
-    /// <summary>Exports planta + descrição PNG crops (same logic as PdfExtract, PdfPlantaLlm zones index).</summary>
+    /// <summary>Exports planta + descrição PNG @ alta resolução (PyMuPDF, não crop do preview 96 DPI).</summary>
     public static class PdfPlantaLlmZoneExportService
     {
         public sealed class ExportResult
@@ -19,9 +18,14 @@ namespace RevitSketchPoC.PdfPlantaLlm.Services
             public string ZonesJsonPath { get; set; } = string.Empty;
             public IReadOnlyList<string> ExportedPngPaths { get; set; } = new List<string>();
             public string PlantaPngPath { get; set; } = string.Empty;
+            public int ExportDpi { get; set; }
         }
 
-        public static ExportResult Export(string outputRoot, PdfZoneDefinition planta, PdfZoneDefinition descricao)
+        public static ExportResult Export(
+            string outputRoot,
+            PdfZoneDefinition planta,
+            PdfZoneDefinition descricao,
+            string? pythonExecutable = null)
         {
             if (string.IsNullOrWhiteSpace(outputRoot) || !Directory.Exists(outputRoot))
             {
@@ -31,7 +35,7 @@ namespace RevitSketchPoC.PdfPlantaLlm.Services
             ValidateZone(planta, PdfPlantaLlmArtifactLayout.ZonePlantaId, "Planta");
             ValidateZone(descricao, PdfPlantaLlmArtifactLayout.ZoneDescricaoId, "Descrição");
 
-            var previewPath = PdfPlantaLlmPreviewService.GetPreviewPngPath(outputRoot);
+            PdfPlantaLlmPreviewService.GetPreviewPngPath(outputRoot);
             var session = PdfPlantaLlmPreviewService.ReadSession(outputRoot);
             var page = session["page"] as JObject;
 
@@ -49,14 +53,22 @@ namespace RevitSketchPoC.PdfPlantaLlm.Services
             var plantaPng = Path.Combine(plantaDir, PdfPlantaLlmArtifactLayout.ZonePreviewPng);
             var descricaoPng = Path.Combine(descricaoDir, PdfPlantaLlmArtifactLayout.ZonePreviewPng);
 
-            CropPreviewToRegion(previewPath, planta.BboxNorm, plantaPng);
-            CropPreviewToRegion(previewPath, descricao.BboxNorm, descricaoPng);
+            var exportDpi = RunHighDpiZoneExport(outputRoot, planta.BboxNorm, descricao.BboxNorm, pythonExecutable);
+
+            if (!File.Exists(plantaPng) || !File.Exists(descricaoPng))
+            {
+                throw new FileNotFoundException(
+                    "PNGs das zonas não foram criados após export @ " + exportDpi + " DPI.");
+            }
 
             var zonesDoc = new JObject
             {
                 ["schema"] = "pdf_planta_llm.zones.v1",
                 ["generated_at_utc"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
                 ["source_preview"] = PdfPlantaLlmArtifactLayout.PreviewPagePng,
+                ["preview_dpi"] = session["preview_dpi"] ?? PdfPlantaLlmRasterPresets.PreviewDpi,
+                ["zone_export_dpi"] = exportDpi,
+                ["zone_export_requested_dpi"] = PdfPlantaLlmRasterPresets.ZoneExportDpi,
                 ["page"] = page ?? new JObject(),
                 ["zones"] = new JArray
                 {
@@ -72,8 +84,52 @@ namespace RevitSketchPoC.PdfPlantaLlm.Services
             {
                 ZonesJsonPath = zonesPath,
                 PlantaPngPath = plantaPng,
+                ExportDpi = exportDpi,
                 ExportedPngPaths = new List<string> { plantaPng, descricaoPng }
             };
+        }
+
+        private static int RunHighDpiZoneExport(
+            string outputRoot,
+            double[] plantaBboxNorm,
+            double[] descricaoBboxNorm,
+            string? pythonExecutable)
+        {
+            var requestPath = Path.Combine(outputRoot, PdfPlantaLlmArtifactLayout.ZoneExportRequestFileName);
+            var request = new JObject
+            {
+                ["planta_bbox_norm"] = new JArray(plantaBboxNorm),
+                ["descricao_bbox_norm"] = new JArray(descricaoBboxNorm)
+            };
+            File.WriteAllText(requestPath, request.ToString(Newtonsoft.Json.Formatting.Indented));
+
+            var workDir = Path.Combine(
+                Path.GetTempPath(),
+                "RevitSketchPoC",
+                PdfPlantaLlmArtifactLayout.OutputSubfolder,
+                "scripts");
+            var scriptPath = PdfPlantaAnalyzeScriptProvider.EnsureScriptOnDisk(workDir);
+            var inv = CultureInfo.InvariantCulture;
+            var dpi = PdfPlantaLlmRasterPresets.ZoneExportDpi;
+
+            var args =
+                "\"" + scriptPath + "\" export_zones \"" + outputRoot + "\" \"" + requestPath + "\" " +
+                dpi.ToString(inv);
+
+            PythonProcessRunner.RunReturningStdout(
+                args,
+                PdfPlantaLlmPythonTimeouts.ZoneExportMs,
+                "Falha ao exportar zonas em alta resolução (PyMuPDF). Instala: python -m pip install pymupdf",
+                pythonExecutable);
+
+            var metaPath = Path.Combine(outputRoot, PdfPlantaLlmArtifactLayout.ZoneExportMetaFileName);
+            if (File.Exists(metaPath))
+            {
+                var meta = JObject.Parse(File.ReadAllText(metaPath));
+                return meta["export_dpi"]?.Value<int>() ?? dpi;
+            }
+
+            return dpi;
         }
 
         private static void ValidateZone(PdfZoneDefinition zone, string expectedId, string label)
@@ -105,35 +161,5 @@ namespace RevitSketchPoC.PdfPlantaLlm.Services
                     zone.Id).Replace('\\', '/')
             };
         }
-
-        private static void CropPreviewToRegion(string previewPath, double[] norm, string destPath)
-        {
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.UriSource = new Uri(previewPath, UriKind.Absolute);
-            bitmap.EndInit();
-            bitmap.Freeze();
-
-            var w = bitmap.PixelWidth;
-            var h = bitmap.PixelHeight;
-            var x0 = (int)Math.Floor(Clamp01(norm[0]) * w);
-            var y0 = (int)Math.Floor(Clamp01(norm[1]) * h);
-            var x1 = (int)Math.Ceiling(Clamp01(norm[2]) * w);
-            var y1 = (int)Math.Ceiling(Clamp01(norm[3]) * h);
-            x1 = Math.Max(x1, x0 + 1);
-            y1 = Math.Max(y1, y0 + 1);
-            x1 = Math.Min(x1, w);
-            y1 = Math.Min(y1, h);
-
-            var crop = new CroppedBitmap(bitmap, new Int32Rect(x0, y0, x1 - x0, y1 - y0));
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(crop));
-            Directory.CreateDirectory(Path.GetDirectoryName(destPath) ?? string.Empty);
-            using var stream = File.Create(destPath);
-            encoder.Save(stream);
-        }
-
-        private static double Clamp01(double v) => v < 0 ? 0 : v > 1 ? 1 : v;
     }
 }

@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using RevitSketchPoC.Core;
 using RevitSketchPoC.Core.Configuration;
 
 namespace RevitSketchPoC.Sketch.Services
@@ -21,13 +22,18 @@ namespace RevitSketchPoC.Sketch.Services
                 return new GeminiSketchInterpreter(settings);
             }
 
-            if (string.Equals(provider, "Nvidia", StringComparison.OrdinalIgnoreCase))
+            if (LlmProviderNames.IsNvidia(provider))
             {
                 return new NvidiaSketchInterpreter(settings);
             }
 
+            if (LlmProviderNames.IsOpenAi(provider))
+            {
+                return new OpenAiSketchInterpreter(settings);
+            }
+
             throw new InvalidOperationException(
-                "Unknown LlmProvider in pluginsettings.json: \"" + provider + "\". Use \"Ollama\", \"Gemini\", or \"Nvidia\".");
+                "Unknown LlmProvider in pluginsettings.json: \"" + provider + "\". Use " + LlmProviderNames.SupportedList);
         }
     }
 }
