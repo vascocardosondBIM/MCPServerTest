@@ -1,5 +1,4 @@
 using Autodesk.Revit.DB;
-using RevitSketchPoC.RevitOperations.Shared;
 using RevitSketchPoC.StructuralImport.Contracts;
 using System;
 using System.Collections.Generic;
@@ -12,8 +11,6 @@ namespace RevitSketchPoC.StructuralImport.Services
 {
     public sealed class StructuralPillarFamilyTypeService
     {
-        private const double DimensionMatchToleranceM = 0.015;
-
         private readonly Document _doc;
         private readonly Dictionary<string, FamilySymbol> _cache = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, List<FamilySymbol>> _familySymbols = new(StringComparer.OrdinalIgnoreCase);
@@ -73,21 +70,28 @@ namespace RevitSketchPoC.StructuralImport.Services
             if (!_familySymbols.TryGetValue(familyName.Trim(), out var symbols) || symbols.Count == 0)
             {
                 throw new InvalidOperationException(
-                    "Família \"" + familyName + "\" não encontrada no projeto (colunas estruturais ou arquitecturais).");
+                    "Família \"" + familyName + "\" não encontrada no projecto.");
             }
 
-            var existing = symbols.FirstOrDefault(s => DimensionsMatch(s, spec));
+            var existing = symbols.FirstOrDefault(s =>
+                StructuralPillarSectionDimensionApplier.DimensionsMatchPhysical(s, spec));
             if (existing != null)
             {
+                log.AppendLine("Tipo reutilizado (medidas OK): " + familyName + " : " + existing.Name);
                 _cache[cacheKey] = existing;
                 return FormatTypeName(existing);
             }
 
-            var template = symbols
-                .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
-                .First();
-            var typeLabel = spec.DisplayLabel;
-            var newName = EnsureUniqueTypeName(symbols, typeLabel);
+            var byName = symbols.FirstOrDefault(s => TypeNameMatchesSpec(s.Name, spec));
+            if (byName != null)
+            {
+                ApplyAndVerifySymbol(byName, spec, familyName, log, reused: true);
+                _cache[cacheKey] = byName;
+                return FormatTypeName(byName);
+            }
+
+            var template = symbols.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase).First();
+            var newName = EnsureUniqueTypeName(symbols, spec.DisplayLabel);
 
             var duplicated = template.Duplicate(newName) as FamilySymbol;
             if (duplicated == null)
@@ -96,22 +100,82 @@ namespace RevitSketchPoC.StructuralImport.Services
                     "Não foi possível duplicar o tipo \"" + template.Name + "\" na família \"" + familyName + "\".");
             }
 
-            ApplyDimensions(duplicated, spec);
-            _doc.Regenerate();
+            ApplyAndVerifySymbol(duplicated, spec, familyName, log, reused: false);
 
-            if (!DimensionsMatch(duplicated, spec))
+            if (!StructuralPillarSectionDimensionApplier.DimensionsMatchPhysical(duplicated, spec) && !spec.IsCircular)
             {
-                log.AppendLine(
-                    "Aviso: tipo \"" + newName + "\" criado mas parâmetros de secção podem não ter sido aplicados — confirma nomes b/h ou d na família.");
-            }
-            else
-            {
-                log.AppendLine("Tipo criado: " + familyName + " : " + newName + " (" + spec.DisplayLabel + ")");
+                var swapped = new StructuralPillarSectionSpec
+                {
+                    IsCircular = false,
+                    WidthM = spec.DepthM,
+                    DepthM = spec.WidthM,
+                    Source = spec.Source + "+swap"
+                };
+                StructuralPillarSectionDimensionApplier.ApplyToSymbol(duplicated, swapped, log);
+                _doc.Regenerate();
+                if (StructuralPillarSectionDimensionApplier.DimensionsMatchPhysical(duplicated, swapped))
+                {
+                    log.AppendLine("  secção b/h invertida para " + swapped.DisplayLabel);
+                }
             }
 
             _cache[cacheKey] = duplicated;
             symbols.Add(duplicated);
             return FormatTypeName(duplicated);
+        }
+
+        private void ApplyAndVerifySymbol(
+            FamilySymbol symbol,
+            StructuralPillarSectionSpec spec,
+            string familyName,
+            StringBuilder log,
+            bool reused)
+        {
+            StructuralPillarSectionDimensionApplier.ApplyToSymbol(symbol, spec, log);
+            _doc.Regenerate();
+
+            if (StructuralPillarSectionDimensionApplier.DimensionsMatchPhysical(symbol, spec))
+            {
+                log.AppendLine(
+                    (reused ? "Tipo reutilizado: " : "Tipo criado: ") +
+                    familyName + " : " + symbol.Name + " (" + spec.DisplayLabel + ")");
+                return;
+            }
+
+            log.AppendLine(
+                "Aviso: tipo \"" + symbol.Name + "\" (" + spec.DisplayLabel +
+                ") — secção física não confirmada na família " + familyName +
+                " (verifica parâmetros b/h ou Ø editáveis).");
+        }
+
+        private static bool TypeNameMatchesSpec(string typeName, StructuralPillarSectionSpec spec)
+        {
+            if (string.IsNullOrWhiteSpace(typeName))
+            {
+                return false;
+            }
+
+            if (typeName.Equals(spec.DisplayLabel, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (spec.IsCircular)
+            {
+                if (!TryParseDimensionsFromTypeName(typeName, out _, out _, out var dia, out var circular) || !circular)
+                {
+                    return false;
+                }
+
+                return Math.Abs(dia - spec.DiameterM) <= 0.015;
+            }
+
+            if (!TryParseDimensionsFromTypeName(typeName, out var w, out var d, out _, out var isCirc) || isCirc)
+            {
+                return false;
+            }
+
+            return Math.Abs(w - spec.WidthM) <= 0.015 && Math.Abs(d - spec.DepthM) <= 0.015;
         }
 
         private static string EnsureUniqueTypeName(IReadOnlyList<FamilySymbol> symbols, string baseName)
@@ -130,139 +194,6 @@ namespace RevitSketchPoC.StructuralImport.Services
         private static string FormatTypeName(FamilySymbol symbol) =>
             (symbol.Family?.Name ?? "?") + " : " + symbol.Name;
 
-        private static bool DimensionsMatch(FamilySymbol symbol, StructuralPillarSectionSpec spec)
-        {
-            if (!TryReadSymbolDimensions(symbol, out var w, out var d, out var dia, out var circular))
-            {
-                return false;
-            }
-
-            if (spec.IsCircular)
-            {
-                return circular && Math.Abs(dia - spec.DiameterM) <= DimensionMatchToleranceM;
-            }
-
-            if (circular)
-            {
-                return false;
-            }
-
-            return Math.Abs(w - spec.WidthM) <= DimensionMatchToleranceM &&
-                   Math.Abs(d - spec.DepthM) <= DimensionMatchToleranceM;
-        }
-
-        private static void ApplyDimensions(FamilySymbol symbol, StructuralPillarSectionSpec spec)
-        {
-            if (spec.IsCircular)
-            {
-                SetLengthParameter(symbol, BuiltInParameter.FAMILY_WIDTH_PARAM, spec.DiameterM);
-                SetLengthParameter(symbol, BuiltInParameter.FAMILY_HEIGHT_PARAM, spec.DiameterM);
-                SetNamedLength(symbol, DiameterParamNames, spec.DiameterM);
-                return;
-            }
-
-            SetLengthParameter(symbol, BuiltInParameter.FAMILY_WIDTH_PARAM, spec.WidthM);
-            SetLengthParameter(symbol, BuiltInParameter.FAMILY_HEIGHT_PARAM, spec.DepthM);
-            SetNamedLength(symbol, WidthParamNames, spec.WidthM);
-            SetNamedLength(symbol, DepthParamNames, spec.DepthM);
-        }
-
-        private static readonly string[] WidthParamNames = { "b", "B", "Largura", "Width", "w", "L" };
-        private static readonly string[] DepthParamNames = { "h", "H", "Profundidade", "Depth", "p" };
-        private static readonly string[] DiameterParamNames = { "d", "D", "Diâmetro", "Diametro", "Diameter", "Ø" };
-
-        private static void SetLengthParameter(FamilySymbol symbol, BuiltInParameter bip, double meters)
-        {
-            try
-            {
-                var p = symbol.get_Parameter(bip);
-                if (p != null && !p.IsReadOnly && p.StorageType == StorageType.Double)
-                {
-                    p.Set(RevitInternalUnits.MetersToFeet(meters));
-                }
-            }
-            catch
-            {
-                // family-dependent
-            }
-        }
-
-        private static void SetNamedLength(FamilySymbol symbol, IReadOnlyList<string> names, double meters)
-        {
-            foreach (Parameter p in symbol.Parameters)
-            {
-                if (p == null || p.IsReadOnly || p.StorageType != StorageType.Double)
-                {
-                    continue;
-                }
-
-                var defName = p.Definition?.Name ?? string.Empty;
-                if (names.Any(n => defName.Equals(n, StringComparison.OrdinalIgnoreCase)))
-                {
-                    try
-                    {
-                        p.Set(RevitInternalUnits.MetersToFeet(meters));
-                    }
-                    catch
-                    {
-                        // optional
-                    }
-                }
-            }
-        }
-
-        private static bool TryReadSymbolDimensions(
-            FamilySymbol symbol,
-            out double widthM,
-            out double depthM,
-            out double diameterM,
-            out bool isCircular)
-        {
-            widthM = depthM = diameterM = 0;
-            isCircular = false;
-
-            var w = ReadLengthM(symbol, BuiltInParameter.FAMILY_WIDTH_PARAM);
-            var h = ReadLengthM(symbol, BuiltInParameter.FAMILY_HEIGHT_PARAM);
-            var diaNamed = ReadNamedLengthM(symbol, DiameterParamNames);
-
-            if (diaNamed > 0 && (w <= 0 || h <= 0 || Math.Abs(w - h) <= DimensionMatchToleranceM))
-            {
-                isCircular = true;
-                diameterM = diaNamed > 0 ? diaNamed : Math.Max(w, h);
-                return diameterM > 0;
-            }
-
-            if (w > 0 && h > 0)
-            {
-                widthM = Math.Max(w, h);
-                depthM = Math.Min(w, h);
-                isCircular = Math.Abs(w - h) <= DimensionMatchToleranceM &&
-                             symbol.Family?.Name?.IndexOf("circ", StringComparison.OrdinalIgnoreCase) >= 0;
-                if (isCircular)
-                {
-                    diameterM = (w + h) / 2.0;
-                }
-
-                return true;
-            }
-
-            var wNamed = ReadNamedLengthM(symbol, WidthParamNames);
-            var dNamed = ReadNamedLengthM(symbol, DepthParamNames);
-            if (wNamed > 0 && dNamed > 0)
-            {
-                widthM = Math.Max(wNamed, dNamed);
-                depthM = Math.Min(wNamed, dNamed);
-                return true;
-            }
-
-            if (TryParseDimensionsFromTypeName(symbol.Name, out widthM, out depthM, out diameterM, out isCircular))
-            {
-                return true;
-            }
-
-            return false;
-        }
-
         private static bool TryParseDimensionsFromTypeName(
             string typeName,
             out double widthM,
@@ -275,8 +206,7 @@ namespace RevitSketchPoC.StructuralImport.Services
             var t = typeName ?? string.Empty;
 
             var round = Regex.Match(t, @"[ØO]?\s*(?<d>\d+(?:[.,]\d+)?)", RegexOptions.CultureInvariant);
-            if (round.Success && t.IndexOf("x", StringComparison.OrdinalIgnoreCase) < 0 &&
-                t.IndexOf("/", StringComparison.OrdinalIgnoreCase) < 0)
+            if (round.Success && t.IndexOf('x') < 0 && t.IndexOf('X') < 0 && t.IndexOf('/') < 0)
             {
                 if (double.TryParse(round.Groups["d"].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var dCm))
                 {
@@ -312,43 +242,6 @@ namespace RevitSketchPoC.StructuralImport.Services
             }
 
             return widthM > 0 && depthM > 0;
-        }
-
-        private static double ReadLengthM(FamilySymbol symbol, BuiltInParameter bip)
-        {
-            try
-            {
-                var p = symbol.get_Parameter(bip);
-                if (p != null && p.StorageType == StorageType.Double)
-                {
-                    return p.AsDouble() * 0.3048;
-                }
-            }
-            catch
-            {
-                // optional
-            }
-
-            return 0;
-        }
-
-        private static double ReadNamedLengthM(FamilySymbol symbol, IReadOnlyList<string> names)
-        {
-            foreach (Parameter p in symbol.Parameters)
-            {
-                if (p == null || p.StorageType != StorageType.Double)
-                {
-                    continue;
-                }
-
-                var defName = p.Definition?.Name ?? string.Empty;
-                if (names.Any(n => defName.Equals(n, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return p.AsDouble() * 0.3048;
-                }
-            }
-
-            return 0;
         }
     }
 }

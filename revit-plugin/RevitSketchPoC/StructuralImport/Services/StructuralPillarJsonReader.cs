@@ -241,7 +241,12 @@ namespace RevitSketchPoC.StructuralImport.Services
                     PillarTypeName = obj["pillar_type_name"]?.ToString()
                                      ?? obj["column_type_name"]?.ToString()
                                      ?? obj["family_type"]?.ToString()
-                                     ?? string.Empty
+                                     ?? string.Empty,
+                    RevitFamilyHint = obj["revit_family_hint"]?.ToString()
+                                      ?? obj["revitFamilyHint"]?.ToString()
+                                      ?? string.Empty,
+                    GeometryPolygonPx = ReadPolygonArray(
+                        obj["geometry_polygon_px"] ?? obj["geometryPolygonPx"])
                 });
             }
 
@@ -276,6 +281,27 @@ namespace RevitSketchPoC.StructuralImport.Services
             }
 
             return arr.Select(x => ReadDouble(x, 0)).ToList();
+        }
+
+        private static IReadOnlyList<IReadOnlyList<double>> ReadPolygonArray(JToken? token)
+        {
+            if (token is not JArray arr || arr.Count < 3)
+            {
+                return Array.Empty<IReadOnlyList<double>>();
+            }
+
+            var list = new List<IReadOnlyList<double>>();
+            foreach (var item in arr)
+            {
+                if (item is not JArray point || point.Count < 2)
+                {
+                    continue;
+                }
+
+                list.Add(new[] { ReadDouble(point[0], 0), ReadDouble(point[1], 0) });
+            }
+
+            return list.Count >= 3 ? list : Array.Empty<IReadOnlyList<double>>();
         }
 
         private static double? ReadNullableDouble(JToken? token)

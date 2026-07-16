@@ -64,6 +64,9 @@ namespace RevitSketchPoC.Core.Configuration
         /// <summary>Família de coluna circular por defeito no import JSON pilares.</summary>
         public string DefaultCircularColumnFamilyName { get; set; } = string.Empty;
 
+        /// <summary>Família de coluna para formas especiais (shape=special) no import JSON pilares.</summary>
+        public string DefaultSpecialColumnFamilyName { get; set; } = string.Empty;
+
         /// <summary>Escala por defeito: metros por pixel na planta raster (import JSON pilares).</summary>
         public double StructuralImportMetersPerPixel { get; set; } = 0.01;
 

@@ -3,6 +3,7 @@ using RevitSketchPoC.StructuralImport.Contracts;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace RevitSketchPoC.StructuralImport.Services
 {
@@ -64,7 +65,8 @@ namespace RevitSketchPoC.StructuralImport.Services
                 PillarTypeName = pillar.PillarTypeName,
                 SectionWidthM = pillar.SectionWidthM,
                 SectionDepthM = pillar.SectionDepthM,
-                DiameterM = pillar.DiameterM
+                DiameterM = pillar.DiameterM,
+                GeometryPolygonPx = pillar.GeometryPolygonPx
             };
         }
 
@@ -84,32 +86,69 @@ namespace RevitSketchPoC.StructuralImport.Services
                 .ToList();
         }
 
-        public static bool IsCircularPillar(StructuralPillarRecord pillar)
+        public static PillarFamilyShapeKind ResolveShapeKind(StructuralPillarRecord pillar)
         {
             var shape = (pillar.Shape ?? string.Empty).Trim().ToLowerInvariant();
             if (shape is "round" or "circular" or "circle")
             {
-                return true;
+                return PillarFamilyShapeKind.Circular;
             }
 
-            return IsCircularLabel(pillar.Text);
-        }
+            if (shape is "special")
+            {
+                return PillarFamilyShapeKind.Special;
+            }
 
-        public static string ResolveFamilyName(StructuralPillarRecord pillar, StructuralPillarImportOptions options)
-        {
             if (IsCircularPillar(pillar))
             {
-                return options.CircularFamilyName?.Trim() ?? string.Empty;
+                return PillarFamilyShapeKind.Circular;
             }
 
-            return options.RectangularFamilyName?.Trim() ?? string.Empty;
+            return PillarFamilyShapeKind.Rectangular;
+        }
+
+        public static bool IsCircularPillar(StructuralPillarRecord pillar)
+        {
+            var text = (pillar.Text ?? string.Empty).Trim();
+            if (IsOcrCircularFragment(text))
+            {
+                return false;
+            }
+
+            var shape = (pillar.Shape ?? string.Empty).Trim().ToLowerInvariant();
+            if (shape is "rect" or "special")
+            {
+                return false;
+            }
+
+            if (shape is "round" or "circular" or "circle")
+            {
+                return IsCircularLabel(text);
+            }
+
+            if (!string.IsNullOrEmpty(shape))
+            {
+                return false;
+            }
+
+            return IsCircularLabel(text);
+        }
+
+        /// <summary>Fragmentos OCR (PC1) — não são pilares circulares válidos.</summary>
+        public static bool IsOcrCircularFragmentLabel(string text) =>
+            IsOcrCircularFragment(text ?? string.Empty);
+
+        /// <summary>Fragmentos OCR (PC1) com shape round errado — ignorar como circular.</summary>
+        private static bool IsOcrCircularFragment(string text)
+        {
+            var t = text.Trim().ToUpperInvariant();
+            return Regex.IsMatch(t, @"^PC\d$", RegexOptions.CultureInvariant);
         }
 
         private static bool IsCircularLabel(string text)
         {
             var t = text.Trim().ToUpperInvariant();
-            return t.StartsWith("PC", StringComparison.Ordinal) ||
-                   t.Contains("CIRC", StringComparison.Ordinal);
+            return Regex.IsMatch(t, @"^PC\d{2,}", RegexOptions.CultureInvariant);
         }
     }
 }

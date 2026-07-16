@@ -51,5 +51,27 @@ namespace RevitSketchPoC.StructuralImport.Services
 
             return (xM, yM);
         }
+
+        public static (double xMeters, double yMeters) PixelToPlanMeters(
+            double px,
+            double py,
+            StructuralPillarGeoref georef)
+        {
+            if (georef.ImageWidthPx <= 0 || georef.ImageHeightPx <= 0)
+            {
+                throw new InvalidOperationException("image_size_px inválido para converter coordenadas.");
+            }
+
+            if (georef.MetersPerPixel <= 0)
+            {
+                throw new InvalidOperationException("meters_per_pixel deve ser > 0.");
+            }
+
+            var xM = georef.OriginXm + px * georef.MetersPerPixel;
+            var yM = georef.YAxisDown
+                ? georef.OriginYm + (georef.ImageHeightPx - py) * georef.MetersPerPixel
+                : georef.OriginYm + py * georef.MetersPerPixel;
+            return (xM, yM);
+        }
     }
 }

@@ -16,8 +16,9 @@
   "DefaultRailingTypeName": "",
   "PythonExecutablePath": "C:\\Users\\SEU_USER\\AppData\\Local\\Programs\\Python\\Python311\\python.exe",
   "PythonOcrExecutablePath": "",
-  "DefaultStructuralColumnFamilyName": "",
-  "DefaultCircularColumnFamilyName": "",
+  "DefaultStructuralColumnFamilyName": "M_Rectangular Column",
+  "DefaultCircularColumnFamilyName": "M_Circular Column",
+  "DefaultSpecialColumnFamilyName": "",
   "StructuralImportMetersPerPixel": 0.01,
   "StructuralImportScaleDenominator": 100,
   "StructuralImportMinConfidence": 0.5

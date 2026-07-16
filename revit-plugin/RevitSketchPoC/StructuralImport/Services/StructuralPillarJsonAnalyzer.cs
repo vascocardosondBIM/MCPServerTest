@@ -71,7 +71,7 @@ namespace RevitSketchPoC.StructuralImport.Services
             if (special > 0)
             {
                 notes.Add(
-                    special + " pilares shape=special (ex. P118) — serão colocados como rectangular; família dedicada se necessário.");
+                    special + " pilares shape=special — família detectada automaticamente; tipos criados com medidas do JSON.");
             }
 
             return notes;

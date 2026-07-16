@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using RevitSketchPoC.Core.Configuration;
 
 namespace RevitSketchPoC.StructuralImport.Contracts
 {
@@ -101,6 +102,9 @@ namespace RevitSketchPoC.StructuralImport.Contracts
 
         public string PillarTypeName { get; set; } = string.Empty;
 
+        /// <summary>Família Revit sugerida no JSON (opcional).</summary>
+        public string RevitFamilyHint { get; set; } = string.Empty;
+
         public double? SectionWidthM { get; set; }
 
         public double? SectionDepthM { get; set; }
@@ -110,6 +114,10 @@ namespace RevitSketchPoC.StructuralImport.Contracts
         public bool? ExportReady { get; set; }
 
         public IReadOnlyList<string> MeasurementErrors { get; set; } = new List<string>();
+
+        /// <summary>Polígono da geometria do pilar em px (formas C/L).</summary>
+        public IReadOnlyList<IReadOnlyList<double>> GeometryPolygonPx { get; set; } =
+            new List<IReadOnlyList<double>>();
     }
 
     public sealed class StructuralPillarTypeMapping
@@ -123,11 +131,7 @@ namespace RevitSketchPoC.StructuralImport.Contracts
 
     public sealed class StructuralPillarImportOptions
     {
-        /// <summary>Família Revit para pilares rectangulares (P…).</summary>
-        public string RectangularFamilyName { get; set; } = string.Empty;
-
-        /// <summary>Família Revit para pilares circulares (PC…).</summary>
-        public string CircularFamilyName { get; set; } = string.Empty;
+        public PluginSettings? Settings { get; set; }
 
         public string? LevelName { get; set; }
 

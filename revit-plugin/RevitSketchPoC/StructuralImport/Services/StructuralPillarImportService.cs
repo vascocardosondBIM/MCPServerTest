@@ -1,6 +1,7 @@
 using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitSketchPoC.RevitOperations.CreateElements;
+using RevitSketchPoC.Core.Configuration;
 using RevitSketchPoC.StructuralImport.Contracts;
 using System;
 using System.Collections.Generic;
@@ -16,11 +17,6 @@ namespace RevitSketchPoC.StructuralImport.Services
             StructuralPillarJsonDocument jsonDoc,
             StructuralPillarImportOptions options)
         {
-            if (string.IsNullOrWhiteSpace(options.RectangularFamilyName))
-            {
-                throw new InvalidOperationException("Define a família de pilar rectangular.");
-            }
-
             if (options.Georef.MetersPerPixel <= 0)
             {
                 throw new InvalidOperationException(
@@ -32,6 +28,8 @@ namespace RevitSketchPoC.StructuralImport.Services
             var georef = options.Georef;
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var labelFilter = BuildLabelFilter(options, jsonDoc);
+            var settings = options.Settings ?? new PluginSettings();
+            var familyCatalog = new StructuralPillarFamilyCatalog(doc, settings);
             var typeFactory = new StructuralPillarFamilyTypeService(doc);
 
             var pillars = jsonDoc.Pillars
@@ -44,11 +42,11 @@ namespace RevitSketchPoC.StructuralImport.Services
                 "georef: image=" + georef.ImageWidthPx.ToString("0") + "x" + georef.ImageHeightPx.ToString("0") +
                 " px m/px=" + georef.MetersPerPixel.ToString("0.######") +
                 " origin=(" + georef.OriginXm.ToString("0.###") + "," + georef.OriginYm.ToString("0.###") + ") m");
-            log.AppendLine(
-                "famílias: rect=" + options.RectangularFamilyName +
-                (string.IsNullOrWhiteSpace(options.CircularFamilyName)
-                    ? string.Empty
-                    : " circ=" + options.CircularFamilyName));
+            log.AppendLine("famílias (auto):");
+            foreach (var line in familyCatalog.Describe().Split(new[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                log.AppendLine("  " + line);
+            }
 
             foreach (var pillar in pillars)
             {
@@ -57,6 +55,13 @@ namespace RevitSketchPoC.StructuralImport.Services
                 {
                     result.Skipped++;
                     log.AppendLine("skip duplicate: " + label);
+                    continue;
+                }
+
+                if (StructuralPillarTypeResolver.IsOcrCircularFragmentLabel(label))
+                {
+                    result.Skipped++;
+                    log.AppendLine("skip OCR fragment (not a pillar): " + label);
                     continue;
                 }
 
@@ -81,6 +86,35 @@ namespace RevitSketchPoC.StructuralImport.Services
                     continue;
                 }
 
+                var shapeKind = StructuralPillarTypeResolver.ResolveShapeKind(pillar);
+                var pillarHeightM = options.HeightMeters is > 0
+                    ? options.HeightMeters.Value
+                    : settings.DefaultWallHeightMeters;
+
+                if (StructuralPillarDirectShapeBuilder.CanBuild(placementPillar))
+                {
+                    try
+                    {
+                        var level = ResolveImportLevel(doc, options.LevelName);
+                        StructuralPillarDirectShapeBuilder.Create(
+                            doc,
+                            level,
+                            placementPillar,
+                            georef,
+                            pillarHeightM,
+                            label);
+                        result.Created++;
+                        log.AppendLine("  " + label + " → DirectShape (polígono " + shapeKind + ")");
+                    }
+                    catch (Exception ex)
+                    {
+                        result.Failed++;
+                        log.AppendLine("fail " + label + " (polígono): " + ex.Message);
+                    }
+
+                    continue;
+                }
+
                 string typeName;
                 if (!string.IsNullOrWhiteSpace(pillar.PillarTypeName))
                 {
@@ -88,11 +122,15 @@ namespace RevitSketchPoC.StructuralImport.Services
                 }
                 else
                 {
-                    var familyName = StructuralPillarTypeResolver.ResolveFamilyName(pillar, options);
-                    if (string.IsNullOrWhiteSpace(familyName))
+                    string familyName;
+                    try
+                    {
+                        familyName = familyCatalog.ResolveFamilyName(pillar);
+                    }
+                    catch (Exception ex)
                     {
                         result.Failed++;
-                        log.AppendLine("fail " + label + ": família não definida (rect/circ).");
+                        log.AppendLine("fail " + label + ": " + ex.Message);
                         continue;
                     }
 
@@ -101,6 +139,17 @@ namespace RevitSketchPoC.StructuralImport.Services
                         result.Failed++;
                         var exportNote = pillar.ExportReady == false ? " [export_ready=false]" : string.Empty;
                         log.AppendLine("fail " + label + exportNote + ": " + dimReason);
+                        continue;
+                    }
+
+                    if (spec.IsCircular &&
+                        familyName.IndexOf("retangular", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        result.Failed++;
+                        log.AppendLine(
+                            "fail " + label + ": pilar circular (Ø" +
+                            (spec.DiameterM * 100.0).ToString("0") +
+                            " cm) — carrega «M_Coluna circular» no projecto.");
                         continue;
                     }
 
@@ -199,6 +248,38 @@ namespace RevitSketchPoC.StructuralImport.Services
 
             var label = pillar.FilterLabel?.Trim();
             return !string.IsNullOrEmpty(label) && filter.Contains(label);
+        }
+
+        private static Level ResolveImportLevel(Document doc, string? levelName)
+        {
+            var levels = new FilteredElementCollector(doc)
+                .OfClass(typeof(Level))
+                .Cast<Level>()
+                .OrderBy(l => l.Elevation)
+                .ToList();
+
+            if (!string.IsNullOrWhiteSpace(levelName))
+            {
+                var match = levels.FirstOrDefault(l =>
+                    l.Name.Equals(levelName.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (match != null)
+                {
+                    return match;
+                }
+            }
+
+            var active = doc.ActiveView?.GenLevel;
+            if (active != null)
+            {
+                return active;
+            }
+
+            if (levels.Count == 0)
+            {
+                throw new InvalidOperationException("Projecto sem níveis.");
+            }
+
+            return levels[0];
         }
     }
 }

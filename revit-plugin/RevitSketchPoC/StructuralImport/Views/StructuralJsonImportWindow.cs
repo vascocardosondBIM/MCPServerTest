@@ -25,8 +25,7 @@ namespace RevitSketchPoC.StructuralImport.Views
         private readonly PluginSettings _settings;
         private readonly WpfTextBox _jsonPathBox;
         private readonly WpfComboBox _levelCombo;
-        private readonly WpfComboBox _familyCombo;
-        private readonly WpfComboBox _circularFamilyCombo;
+        private readonly WpfTextBox _autoPlanBox;
         private readonly WpfTextBox _originXBox;
         private readonly WpfTextBox _originYBox;
         private readonly WpfTextBox _mppBox;
@@ -63,7 +62,7 @@ namespace RevitSketchPoC.StructuralImport.Views
             FontFamily = new FontFamily("Segoe UI");
 
             var root = new WpfGrid { Margin = new Thickness(16) };
-            for (var i = 0; i < 21; i++)
+            for (var i = 0; i < 19; i++)
             {
                 root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             }
@@ -73,7 +72,7 @@ namespace RevitSketchPoC.StructuralImport.Views
 
             var row = 0;
             root.Children.Add(Heading(
-                "Escolhe a família — o tipo é criado com as medidas do JSON. " +
+                "Famílias e tipos são detectados automaticamente a partir do JSON (formato + medidas). " +
                 "Alinha escala + origem com a planta antes de importar.",
                 row++));
 
@@ -88,19 +87,16 @@ namespace RevitSketchPoC.StructuralImport.Views
             jsonRow.Children.Add(browse);
             AddRow(root, "Ficheiro JSON", jsonRow, row++);
 
-            _familyCombo = new WpfComboBox
+            _autoPlanBox = new WpfTextBox
             {
-                IsEditable = false,
-                DisplayMemberPath = nameof(ColumnFamilyItem.FamilyName)
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                MinHeight = 88,
+                FontFamily = new FontFamily("Consolas"),
+                Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(248, 248, 248)),
+                Text = "Carrega JSON para identificar famílias e tipos por formato/medida."
             };
-            AddRow(root, "Família pilar rectangular (P…)", _familyCombo, row++);
-
-            _circularFamilyCombo = new WpfComboBox
-            {
-                IsEditable = false,
-                DisplayMemberPath = nameof(ColumnFamilyItem.FamilyName)
-            };
-            AddRow(root, "Família pilar circular (PC…)", _circularFamilyCombo, row++);
+            AddRow(root, "Famílias e tipos (automático)", _autoPlanBox, row++);
 
             _levelCombo = new WpfComboBox { IsEditable = true };
             PopulateLevels();
@@ -209,8 +205,6 @@ namespace RevitSketchPoC.StructuralImport.Views
             WpfGrid.SetRow(buttons, row);
             root.Children.Add(buttons);
 
-            PopulateColumnFamilies();
-
             Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         }
 
@@ -245,122 +239,36 @@ namespace RevitSketchPoC.StructuralImport.Views
             }
         }
 
-        private void PopulateColumnFamilies()
+        private void RefreshAutoTypePlan()
         {
-            _familyCombo.Items.Clear();
-            _circularFamilyCombo.Items.Clear();
+            if (_loadedDoc == null)
+            {
+                _autoPlanBox.Text = "Carrega JSON para identificar famílias e tipos por formato/medida.";
+                return;
+            }
+
             var doc = _uiApp.ActiveUIDocument?.Document;
             if (doc == null)
             {
+                _autoPlanBox.Text = "Sem documento Revit activo.";
                 return;
             }
 
-            var families = StructuralPillarFamilyTypeService.ListColumnFamilyNames(doc);
-            foreach (var name in families)
+            if (!TryReadGeorefOnly(out var georef))
             {
-                _familyCombo.Items.Add(new ColumnFamilyItem(name));
-                _circularFamilyCombo.Items.Add(new ColumnFamilyItem(name));
-            }
-
-            if (_familyCombo.Items.Count == 0)
-            {
-                AppendLog("Aviso: nenhuma família de coluna no projeto.");
+                _autoPlanBox.Text = "Confirma georef (m/px + tamanho imagem) para calcular tipos.";
                 return;
             }
 
-            SelectDefaultFamily(_familyCombo, ResolveDefaultFamilyName(_settings.DefaultStructuralColumnFamilyName, _settings.DefaultStructuralColumnTypeName));
-            SelectDefaultCircularFamily();
-        }
-
-        private void SelectDefaultCircularFamily()
-        {
-            var preferred = ResolveDefaultFamilyName(_settings.DefaultCircularColumnFamilyName, _settings.DefaultCircularColumnTypeName);
-            if (!string.IsNullOrEmpty(preferred))
+            try
             {
-                SelectDefaultFamily(_circularFamilyCombo, preferred);
-                return;
+                var plan = StructuralPillarTypePlanService.BuildPlan(doc, _loadedDoc, georef, _settings);
+                _autoPlanBox.Text = StructuralPillarTypePlanService.FormatPlan(plan);
             }
-
-            foreach (ColumnFamilyItem item in _circularFamilyCombo.Items)
+            catch (Exception ex)
             {
-                if (item.FamilyName.IndexOf("circular", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    item.FamilyName.IndexOf("redond", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    _circularFamilyCombo.SelectedItem = item;
-                    return;
-                }
+                _autoPlanBox.Text = "Erro ao planear tipos: " + ex.Message;
             }
-
-            if (_circularFamilyCombo.Items.Count > 0)
-            {
-                _circularFamilyCombo.SelectedIndex = 0;
-            }
-        }
-
-        private static string ResolveDefaultFamilyName(string familySetting, string legacyTypeSetting)
-        {
-            if (!string.IsNullOrWhiteSpace(familySetting))
-            {
-                return familySetting.Trim();
-            }
-
-            var legacy = legacyTypeSetting?.Trim() ?? string.Empty;
-            if (string.IsNullOrEmpty(legacy))
-            {
-                return string.Empty;
-            }
-
-            var sep = legacy.IndexOf(':');
-            return sep > 0 ? legacy.Substring(0, sep).Trim() : legacy;
-        }
-
-        private static void SelectDefaultFamily(WpfComboBox combo, string defaultFamilyName)
-        {
-            if (string.IsNullOrEmpty(defaultFamilyName))
-            {
-                combo.SelectedIndex = 0;
-                return;
-            }
-
-            foreach (ColumnFamilyItem item in combo.Items)
-            {
-                if (item.FamilyName.Equals(defaultFamilyName, StringComparison.OrdinalIgnoreCase))
-                {
-                    combo.SelectedItem = item;
-                    return;
-                }
-            }
-
-            foreach (ColumnFamilyItem item in combo.Items)
-            {
-                if (item.FamilyName.IndexOf(defaultFamilyName, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    combo.SelectedItem = item;
-                    return;
-                }
-            }
-
-            combo.SelectedIndex = 0;
-        }
-
-        private string? GetSelectedFamilyName(WpfComboBox combo)
-        {
-            if (combo.SelectedItem is ColumnFamilyItem item)
-            {
-                return item.FamilyName;
-            }
-
-            return combo.Text?.Trim();
-        }
-
-        private sealed class ColumnFamilyItem
-        {
-            public ColumnFamilyItem(string familyName)
-            {
-                FamilyName = familyName;
-            }
-
-            public string FamilyName { get; }
         }
 
         private void OnBrowseJson()
@@ -383,6 +291,7 @@ namespace RevitSketchPoC.StructuralImport.Views
                 _jsonPathBox.Text = dlg.FileName;
                 ApplyGeorefFromDocument(_loadedDoc);
                 PopulateAnchorPillars();
+                RefreshAutoTypePlan();
                 _importButton.IsEnabled = true;
                 AppendLog("JSON: " + _loadedDoc.Pillars.Count + " pilares (count=" + _loadedDoc.Count + ").");
                 if (_loadedDoc.ExportReadyCount > 0 || _loadedDoc.ExportFailedCount > 0)
@@ -542,6 +451,7 @@ namespace RevitSketchPoC.StructuralImport.Views
                 var mpp = StructuralPillarGeorefCalculator.MetersPerPixelFromPdfScale(dpi, scale);
                 _mppBox.Text = mpp.ToString("0.######", CultureInfo.InvariantCulture);
                 AppendLog("m/px = " + _mppBox.Text + " (escala 1:" + scale + " @ " + dpi + " DPI).");
+                RefreshAutoTypePlan();
             }
             catch (Exception ex)
             {
@@ -803,19 +713,12 @@ namespace RevitSketchPoC.StructuralImport.Views
 
             options = new StructuralPillarImportOptions
             {
-                RectangularFamilyName = GetSelectedFamilyName(_familyCombo) ?? string.Empty,
-                CircularFamilyName = GetSelectedFamilyName(_circularFamilyCombo) ?? string.Empty,
+                Settings = _settings,
                 LevelName = string.IsNullOrWhiteSpace(_levelCombo.Text) ? null : _levelCombo.Text.Trim(),
                 Georef = StructuralPillarGeorefBuilder.BuildForImport(_loadedDoc, uiGeoref, uiAlignment),
                 MinConfidence = ParseDouble(_minConfBox.Text, "confiança mínima"),
                 IncludeFilterLabels = _loadedDoc.IncludeFilterLabels
             };
-
-            if (string.IsNullOrWhiteSpace(options.RectangularFamilyName))
-            {
-                AppendLog("Seleciona a família de pilar rectangular.");
-                return false;
-            }
 
             var hText = _heightMBox.Text.Trim();
             if (!string.IsNullOrEmpty(hText))
